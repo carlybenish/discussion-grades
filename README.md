@@ -10,7 +10,7 @@ account: no server, nothing to pay for, and the grades stay with you.
 |---|---|
 | **Setup guide.pdf** | Start here. Setup takes about half an hour, and starting mid-semester is fine. |
 | **Code.gs**, **Index.html** | The app. You paste these into Google Apps Script and never edit them. |
-| **Settings.gs** | Your course's settings: name, sections, class days, grades, late steps. You paste it once, then edit it. |
+| **Settings.gs** | Your course's settings: name, sections (with times and rooms), class days, grades, late steps. You paste it once, then edit it. |
 | **Example roster.csv** | Made-up students, showing what the Roster tab looks like once it's filled in. |
 
 To get a file onto your computer, click it, then click the download button (↓) at the top right of the file.
@@ -42,6 +42,22 @@ Your settings used to be at the top of Code.gs. Move them before you paste the n
 4. Then update Code.gs and Index.html as above.
 
 ## What's changed
+
+**December 9, 2026**
+
+- **Sections tab.** Your sections now live on a **Sections** tab in the spreadsheet, one row each with its start
+  time, end time and room. TAs see the time and room under each section and on the All page. Add, remove or change
+  a section there and the app follows within a minute; the section buttons wrap onto a second row when there are
+  more than fit. If you set up before today, the tab appears the first time someone opens the app after you update,
+  filled in from your `sections` setting: type the times and rooms in there. Your `Settings` file doesn't need to
+  change.
+- **Assignments worth a different number of points in Canvas.** The Canvas assignments tab has a **Points in
+  Canvas** column (F). If an assignment is worth, say, 8 points in Canvas, put 8 beside it: TAs still grade 0–10, and
+  the Canvas import scales each grade to fit (10 → 8, 9 → 7.2). A tab made before today has no heading on column F,
+  but the column works the same.
+- **No more overwritten grades.** A save that arrives after another TA changed the same student (say, from a phone
+  that lost its connection and caught up later) no longer replaces their grade. The TA sees a message, and the save
+  that wasn't made goes on a **Not saved** tab, so you can check it.
 
 **October 23, 2026**
 

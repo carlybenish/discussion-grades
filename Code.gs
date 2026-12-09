@@ -16,9 +16,18 @@
  * Canvas's Grades → Import. Each time it does, the "Export log" tab gets a
  * row saying who made the file, when, and for which day.
  *
+ * The sections, with each one's time and room, come from the "Sections" tab.
+ * It starts out as COURSE.sections in Settings.gs; after that, the tab rules:
+ * add, remove or change a section there and the app follows within a minute.
+ *
  * Your course's settings are in Settings.gs. Updates replace this file and
  * Index.html but never Settings.gs, so the settings stay put.
  */
+
+var SECTIONS_TAB = 'Sections';
+var SECTIONS_HEADER = ['Section', 'Starts', 'Ends', 'Room'];
+var SECTION_MINUTES = 50;      // used for a section whose Ends cell is blank
+// The "Sections" tab starts out as COURSE.sections (Settings.gs); after that, the tab rules.
 var ROSTER_TAB = 'Roster';
 var LOG_TAB = 'Change log';
 var CANVAS_TAB = 'Canvas import';
@@ -36,6 +45,9 @@ var ACCESS_HEADER = ['Email', 'Who', 'Note'];
 var ACCESS_LOG_TAB = 'Access log';
 var ACCESS_LOG_HEADER = ['When', 'Email', 'What happened'];
 var LOG_HEADER = ['When', 'Class day', 'Section', 'Student', 'Old grade', 'New grade', 'Entered by'];
+var CONFLICT_TAB = 'Not saved';   // saves refused because someone else changed that student first
+var CONFLICT_HEADER = ['When', 'Class day', 'Section', 'Student', 'Kept', 'Kept (entered by)', 'Not saved',
+                       'Not saved (from)'];
 var DAY_CACHE_SECONDS = 20;    // edits made directly in the sheet reach the app within this long
 var ROSTER_CACHE_SECONDS = 60;
 var ACCESS_CACHE_SECONDS = 60; // a change to the TA access tab takes effect within this long
@@ -65,7 +77,6 @@ function doGet() {
 /** The COURSE block for the page. Written into a <script>, so nothing in it can close the tag. */
 function courseJson_() {
   return JSON.stringify({
-    sections: COURSE.sections,
     classDays: COURSE.classDays,
     firstDay: COURSE.firstDay,
     lastDay: COURSE.lastDay,
@@ -85,12 +96,22 @@ function courseProblem_() {
   var c = COURSE;
   var isDate = function (s) { return /^\d{4}-\d{2}-\d{2}$/.test(String(s)) && !isNaN(utcDay_(s)); };
   if (!c || !String(c.name || '').trim()) return 'name is empty. Put the course name in quotes, e.g. \'EMA 303\'.';
-  if (!Array.isArray(c.sections) || !c.sections.length) return 'sections needs at least one section, e.g. [\'DIS301\'].';
+  if (!Array.isArray(c.sections) || !c.sections.length) {
+    return 'sections needs at least one section, e.g. [[\'DIS301\', \'9:55 AM\', \'10:45 AM\', \'Room 101\']].';
+  }
+  var seen = {};
   for (var i = 0; i < c.sections.length; i++) {
-    if (!/^[A-Za-z0-9 ]{1,12}$/.test(String(c.sections[i])) || !String(c.sections[i]).trim()) {
-      return 'sections: "' + c.sections[i] + '" should be short letters and numbers, like DIS301.';
+    var row = Array.isArray(c.sections[i]) ? c.sections[i] : [c.sections[i]];
+    var id = sectionName_(row[0]);
+    if (!id) return 'sections: "' + row[0] + '" should be a short name of letters and numbers, like DIS301.';
+    if (seen[id.toUpperCase()]) return 'sections lists ' + id + ' twice.';
+    seen[id.toUpperCase()] = true;
+    for (var k = 1; k <= 2; k++) {
+      if (row[k] !== undefined && row[k] !== null && String(row[k]).trim() !== '' && clockMinutes_(row[k]) === null) {
+        return 'sections: ' + id + '\'s ' + (k === 1 ? 'start' : 'end') + ' time "' + row[k] + '" should look like ' +
+          '\'9:55 AM\' (or \'\' for none).';
+      }
     }
-    if (c.sections.indexOf(c.sections[i]) !== i) return 'sections lists ' + c.sections[i] + ' twice.';
   }
   if (!Array.isArray(c.classDays) || !c.classDays.length) return 'classDays needs at least one weekday, e.g. [\'Wed\'].';
   for (i = 0; i < c.classDays.length; i++) {
@@ -127,10 +148,30 @@ function lateChoices_() {
   return COURSE.lateSteps.map(function (s) { return s[0]; });
 }
 
+/** A section's name, trimmed, if it's letters, numbers and spaces (up to 12 characters, like DIS301); '' if not. */
+function sectionName_(v) {
+  var s = String(v === null || v === undefined ? '' : v).trim();
+  return /^[A-Za-z0-9 ]{1,12}$/.test(s) ? s : '';
+}
+
+/**
+ * COURSE.sections as rows for the Sections tab: [section, starts, ends, room].
+ * A plain 'DIS301' (how Settings.gs listed sections before Dec 2026) gets no time or room.
+ */
+function sectionDefaults_() {
+  var problem = courseProblem_();
+  if (problem) throw new Error('The course settings (Settings.gs) need fixing. ' + problem);
+  return COURSE.sections.map(function (s) {
+    var r = Array.isArray(s) ? s : [s];
+    return [0, 1, 2, 3].map(function (i) { return r[i] === undefined || r[i] === null ? '' : String(r[i]).trim(); });
+  });
+}
+
 /** Everything the app needs on first load. */
 function init() {
   requireTa_();
   return {
+    sections: sections_(),
     roster: rosterData_(),
     tas: taScheduleData_(),
     me: currentEmail_(),
@@ -164,7 +205,7 @@ function rosterData_() {
   }
 
   var roster = {};
-  COURSE.sections.forEach(function (s) { roster[s] = []; });
+  sectionIds_().forEach(function (s) { roster[s] = []; });
   for (var i = 1; i < values.length; i++) {
     var section = normSection_(values[i][col.section]);
     var name = String(values[i][col.student]).trim();
@@ -192,7 +233,15 @@ function getDay(date, knownVersion) {
   return { v: state.v, grades: JSON.parse(state.d) };
 }
 
-/** Save one grade. p = {date, section, student, grade, table, group, by}; grade '' clears it. */
+/**
+ * Save one grade. p = {date, section, student, grade, was, table, group, by}; grade '' clears it.
+ *
+ * p.was lists what the app expects the cell to hold right now: the grade it was showing, plus its own saves for
+ * that student that are still on the way. If the cell holds anything else, entered by someone else, they got
+ * there first: their grade stays, this one isn't written, and the answer says so (conflict: true) and carries
+ * their grade. A save that sat on a phone without a connection can't land later on top of a grade another TA
+ * entered in the meantime (this happened Fri 11/13). A TA's own earlier grade never blocks them.
+ */
 function saveGrade(p) {
   requireTa_();
   checkDate_(p.date);
@@ -208,6 +257,12 @@ function saveGrade(p) {
     var sheet = dayTab_(ss, p.date);
     var at = findRow_(sheet, section, student, p);
     var now = new Date();
+    var current = gradeValue_(at.values[4]);
+    var lastBy = String(at.values[5] || '');
+    if (beatenTo_(current, grade, p.was, lastBy, who)) {
+      logConflict_(ss, now, p.date, section, student, current, lastBy, grade, who);
+      return { grade: current, by: lastBy, t: timeValue_(at.values[6]), conflict: true, byName: taName_(lastBy) };
+    }
     sheet.getRange(at.row, 5, 1, 3).setValues([[grade, safeText_(who), now]]);
     logChange_(ss, now, p.date, section, student, gradeValue_(at.values[4]), grade, who);
     SpreadsheetApp.flush();
@@ -222,8 +277,10 @@ function saveGrade(p) {
 
 /**
  * Flag (or unflag) a student as late for a class day, with or without a grade.
- * p = {date, section, student, late, minutes, table, group, by}. The flag shows in the day tab's Late column,
+ * p = {date, section, student, late, minutes, was, table, group, by}. The flag shows in the day tab's Late column,
  * and how late (1–5, 6–10, 11–15, 16–20, 21–25 or 26+) in its Minutes late column.
+ * p.was works the way it does for saveGrade, as lateKey_ strings: a late flag someone else changed first is kept.
+ * (The day tab doesn't record who set a flag, so there's no exception for a TA's own earlier change here.)
  */
 function setLate(p) {
   requireTa_();
@@ -241,9 +298,16 @@ function setLate(p) {
     var sheet = dayTab_(ss, p.date);
     ensureLateColumns_(sheet);
     var at = findRow_(sheet, section, student, p);
-    var before = lateText_(isLate_(at.values[7]), lateMinutes_(at.values[9]));
+    var wasLate = isLate_(at.values[7]), wasMinutes = lateMinutes_(at.values[9]);
+    var before = lateText_(wasLate, wasMinutes);
     var after = lateText_(late, minutes);
     var now = new Date();
+    // Pages from before Nov 13 send no list; they change late flags the way they always did.
+    if (Array.isArray(p.was) && lateKey_(wasLate, wasMinutes) !== lateKey_(late, minutes) &&
+        p.was.slice(0, 20).map(String).indexOf(lateKey_(wasLate, wasMinutes)) < 0) {
+      logConflict_(ss, now, p.date, section, student, before, '', after, who);
+      return { late: wasLate, minutes: wasMinutes, t: timeValue_(at.values[8]), conflict: true, byName: '' };
+    }
     // The time is kept even when the flag is cleared, so the newest change always wins in the app.
     sheet.getRange(at.row, 10).setNumberFormat('@');    // plain text, so "1–5" can't turn into a date
     sheet.getRange(at.row, 8, 1, 3).setValues([[late ? LATE_MARK : '', now, minutesCell_(minutes)]]);
@@ -353,9 +417,94 @@ function tasFromTab_() {
   return out;
 }
 
+// ---------------------------------------------------------------- Sections
+
+var sectionsMemo_ = null;      // one read (or cache hit) per run: the roster calls this once per student
+
+/**
+ * The "Sections" tab, top to bottom:
+ * [{id: 'DIS301', start: 465, end: 515, starts: '7:45 AM', ends: '8:35 AM', room: 'Room 101'}].
+ * start and end are minutes after midnight (null if the cell can't be read as a time; starts/ends keep the
+ * text as typed, so the app can still show it).
+ */
+function sections_() {
+  if (sectionsMemo_) return sectionsMemo_;
+  var cache = CacheService.getScriptCache();
+  var hit = cache.get('sections');
+  if (hit) return (sectionsMemo_ = JSON.parse(hit));
+
+  var sheet = sectionsTab_(SpreadsheetApp.getActive());
+  var last = sheet.getLastRow();
+  var values = last < 2 ? [] : sheet.getRange(2, 1, last - 1, SECTIONS_HEADER.length).getDisplayValues();
+  var out = [], seen = {};
+  values.forEach(function (r) {
+    var id = sectionName_(r[0]);
+    if (!id || seen[id.toUpperCase()]) return;
+    seen[id.toUpperCase()] = true;
+    var start = clockMinutes_(r[1]);
+    var end = clockMinutes_(r[2]);
+    if (start !== null && end === null) end = start + SECTION_MINUTES;
+    out.push({ id: id, start: start, end: end, starts: String(r[1]).trim(), ends: String(r[2]).trim(),
+               room: String(r[3]).trim() });
+  });
+  if (!out.length) {
+    throw new Error('The "Sections" tab lists no sections. Put one per row in column A, like DIS301.');
+  }
+  cache.put('sections', JSON.stringify(out), ROSTER_CACHE_SECONDS);
+  return (sectionsMemo_ = out);
+}
+
+/** ['DIS301', 'DIS302', ...] in the Sections tab's order. */
+function sectionIds_() {
+  return sections_().map(function (s) { return s.id; });
+}
+
+function sectionsTab_(ss) {
+  var sheet = ss.getSheetByName(SECTIONS_TAB);
+  if (sheet) return sheet;
+  try {
+    sheet = ss.insertSheet(SECTIONS_TAB);
+  } catch (e) {
+    return ss.getSheetByName(SECTIONS_TAB);     // two people opened the app at once; one of them made it
+  }
+  sheet.getRange(2, 2, sectionDefaults_().length, 2).setNumberFormat('@');   // times stay as typed
+  sheet.getRange(1, 1, 1, SECTIONS_HEADER.length).setValues([SECTIONS_HEADER])
+    .setFontWeight('bold').setBackground('#e8edf2');
+  sheet.getRange(2, 1, sectionDefaults_().length, SECTIONS_HEADER.length).setValues(sectionDefaults_());
+  sheet.getRange('A1').setNote('One row per discussion section, in the order the app shows them. The app shows each ' +
+    'section\'s time and room to the TAs; both are optional.\n\nSection: a short name of letters and numbers, like ' +
+    'DIS301. The Roster tab\'s Section column uses the same names (or just the number, like 301). A row whose name ' +
+    'has other characters is skipped.\n' +
+    'Starts / Ends: like 7:45 AM or 1:20 PM. A blank Ends means ' + SECTION_MINUTES + ' minutes after Starts.\n\n' +
+    'Changes reach the app within a minute.');
+  sheet.setFrozenRows(1);
+  sheet.setColumnWidth(1, 80);
+  sheet.setColumnWidth(2, 90);
+  sheet.setColumnWidth(3, 90);
+  sheet.setColumnWidth(4, 180);
+  return sheet;
+}
+
+/**
+ * "7:45 AM", "1:20 pm", "13:20", "7:45:00 AM" -> minutes after midnight; null if it isn't a time.
+ * With no AM/PM, 1 to 6 o'clock is read as afternoon, since no discussion meets then at night.
+ */
+function clockMinutes_(text) {
+  var m = String(text).trim().match(/^(\d{1,2})(?::(\d{2}))?(?::\d{2})?\s*(?:([ap])\.?\s*m?\.?)?$/i);
+  if (!m) return null;
+  var h = Number(m[1]), min = Number(m[2] || 0);
+  if (h > 23 || min > 59) return null;
+  var ap = (m[3] || '').toLowerCase();
+  if (ap && (h < 1 || h > 12)) return null;
+  if (ap === 'p' && h < 12) h += 12;
+  else if (ap === 'a' && h === 12) h = 0;
+  else if (!ap && h >= 1 && h <= 6) h += 12;
+  return h * 60 + min;
+}
+
 // ---------------------------------------------------------------- Canvas
 
-// CANVAS_DAS, DA_SCHEDULE and DA_NOTES (all optional) are in Settings.gs.
+// CANVAS_DAS, CANVAS_POINTS, DA_SCHEDULE and DA_NOTES (all optional) are in Settings.gs.
 
 /** Adds the Roster, Canvas and TA access menus to the spreadsheet (visible to editors, e.g. the head TA). */
 function onOpen() {
@@ -634,17 +783,18 @@ function rosterTabFor_(ss) {
   return ss.insertSheet(ROSTER_TAB);
 }
 
-/** [section's place in COURSE.sections (unknown sections last), name] for keeping the Roster in order. */
+/** [section's place on the Sections tab (unknown sections last), name] for keeping the Roster in order. */
 function rosterSortKey_(cells, col) {
-  var i = COURSE.sections.indexOf(normSection_(cells[col.section]));
-  return [i < 0 ? COURSE.sections.length : i, nameKey_(cells[col.student])];
+  var ids = sectionIds_();
+  var i = ids.indexOf(normSection_(cells[col.section]));
+  return [i < 0 ? ids.length : i, nameKey_(cells[col.student])];
 }
 
 function cmpRosterKey_(a, b) {
   return a[0] - b[0] || a[1].localeCompare(b[1]);
 }
 
-/** "DIS301" for a section in COURSE.sections, otherwise the cell's own text. */
+/** "DIS301" for a section on the Sections tab, otherwise the cell's own text. */
 function sectionLabel_(v) {
   return normSection_(v) || String(v === null || v === undefined ? '' : v).trim() || '(none)';
 }
@@ -846,8 +996,8 @@ var ROSTER_DIALOG_HTML = `<!doctype html>
     }
     if (s.outside.length) {
       nodes.push(el('h4', '', 'Not in any of your sections (' + s.outside.length + ')'));
-      nodes.push(el('p', 'note', 'They\\'re on the Roster tab, but the app only shows the sections listed in the ' +
-        'COURSE block in Settings.gs. If one belongs there, add it to that list.'));
+      nodes.push(el('p', 'note', 'They\\'re on the Roster tab, but the app only shows the sections listed on the ' +
+        'Sections tab. If one belongs there, add a row for it.'));
       nodes.push(list(s.outside, function (o) { return o.name + ' · ' + o.section; }));
     }
     var counts = [];
@@ -974,7 +1124,7 @@ function showAccessLog() {
   ss.setActiveSheet(accessLogTab_(ss));
 }
 
-/** Opens the "Canvas assignments" tab, creating it from the syllabus schedule if it's missing. */
+/** Opens the "Canvas assignments" tab, creating it if it's missing. */
 function showAssignments() {
   var ss = SpreadsheetApp.getActive();
   ss.setActiveSheet(ss.getSheetByName(ASSIGN_TAB) || assignmentsTab_(ss));
@@ -1024,8 +1174,17 @@ function makeCanvasImport() {
       '" tab (it looks like "Discussion 1 (1234567)"), then run this again.');
     return;
   }
+  var points = pick.points;
+  if (!points) {
+    ui.alert('The "Points in Canvas" cell (column F) next to ' + pick.title + ' on the "' + ASSIGN_TAB +
+      '" tab says "' + pick.pointsText + '". It needs a number like 8, or a blank for ' + COURSE.maxGrade + '.');
+    return;
+  }
+  var scaled = points !== COURSE.maxGrade;
   var answer = ui.alert('Canvas import for ' + dayName,
     dayName + ' grades will go into the existing Canvas assignment ' + pick.title + '.' +
+    (scaled ? '\n\n' + pick.title + ' is out of ' + points + ' points in Canvas, so each grade is scaled to fit: ' +
+      COURSE.maxGrade + ' → ' + points + ', 9 → ' + scaleGrade_(9, points) + ', 0 → 0.' : '') +
     (pick.others.length ? '\n\nHeads up: ' + pick.others.join(', ') + (pick.others.length === 1 ? ' is' : ' are') +
       ' also set to ' + pick.title + ' on the "' + ASSIGN_TAB + '" tab. For anyone graded on both days, ' +
       'this import replaces the other day\'s grade in Canvas.' : '') +
@@ -1035,7 +1194,7 @@ function makeCanvasImport() {
 
   var rows = [
     ['Student', 'ID', 'SIS User ID', 'SIS Login ID', 'Section', title],
-    ['    Points Possible', '', '', '', '', COURSE.maxGrade]
+    ['    Points Possible', '', '', '', '', points]
   ];
   var ungraded = 0;
   var unmatched = [];
@@ -1046,6 +1205,7 @@ function makeCanvasImport() {
     if (!student) return;
     var grade = gradeValue_(r[4]);
     if (grade === '') { ungraded++; return; }
+    grade = scaleGrade_(grade, points);
     var who = canvasIdFor_(ids, r[0], student);
     if (!who) {
       unmatched.push({ section: normSection_(r[0]) || String(r[0]), table: tableValue_(r[1]), student: student, grade: grade });
@@ -1065,7 +1225,8 @@ function makeCanvasImport() {
   logExport_(ss, dayName, title, rows.length - 2, unmatched.length, ungraded);
   ss.setActiveSheet(tab);
 
-  var msg = (rows.length - 2) + ' grades for ' + dayName + ' are in the "' + CANVAS_TAB + '" tab.\n\n' +
+  var msg = (rows.length - 2) + ' grades for ' + dayName + ' are in the "' + CANVAS_TAB + '" tab' +
+    (scaled ? ', scaled to ' + points + ' points' : '') + '.\n\n' +
     'To upload them:\n' +
     '1. File → Download → Comma-separated values (.csv)\n' +
     '2. In Canvas: Grades → Import → choose that file → Upload Data, then confirm.';
@@ -1172,12 +1333,16 @@ function dayOrder_(name) {
   return m ? Number(m[1]) * 100 + Number(m[2]) : 0;
 }
 
-/** {title, note, others}: the Canvas assignment set for a class day, and any other days set to the same one. */
+/**
+ * {title, note, others, points, pointsText}: the Canvas assignment set for a class day, any other days set
+ * to the same one, and what it's worth in Canvas (column F beside it in the pick list; blank = COURSE.maxGrade).
+ * points is 0 when that cell isn't a usable number; pointsText is what the cell says.
+ */
 function assignmentFor_(ss, dayName) {
   var sheet = ss.getSheetByName(ASSIGN_TAB) || assignmentsTab_(ss);
   var last = sheet.getLastRow();
-  var rows = last > 1 ? sheet.getRange(2, 1, last - 1, 3).getValues() : [];
-  var out = { title: '', note: '', others: [] };
+  var rows = last > 1 ? sheet.getRange(2, 1, last - 1, 6).getValues() : [];
+  var out = { title: '', note: '', others: [], points: COURSE.maxGrade, pointsText: '' };
   rows.forEach(function (r) {
     if (dayLabel_(r[0]) === dayName) { out.title = String(r[1]).trim(); out.note = String(r[2]).trim(); }
   });
@@ -1185,17 +1350,32 @@ function assignmentFor_(ss, dayName) {
     rows.forEach(function (r) {
       var d = dayLabel_(r[0]);
       if (d && d !== dayName && String(r[1]).trim() === out.title) out.others.push(d);
+      if (String(r[4]).trim() === out.title && String(r[5]).trim() !== '') out.pointsText = String(r[5]).trim();
     });
   }
+  if (out.pointsText) {
+    var n = Number(out.pointsText);
+    out.points = isFinite(n) && n > 0 ? n : 0;
+  }
   return out;
+}
+
+/** A grade out of COURSE.maxGrade as points out of `points`, to 2 decimals (8 points: 10 -> 8, 9 -> 7.2). */
+function scaleGrade_(grade, points) {
+  var n = Number(grade);
+  if (points === COURSE.maxGrade || grade === '' || !isFinite(n)) return grade;
+  return Math.round(n * points / COURSE.maxGrade * 100) / 100;
 }
 
 /** Creates the "Canvas assignments" tab: every class day, its assignment (from DA_SCHEDULE), and a pick list. */
 function assignmentsTab_(ss) {
   var sheet = ss.insertSheet(ASSIGN_TAB);
   var rows = classDays_().map(function (d) { return [d, DA_SCHEDULE[d] || '', DA_NOTES[d] || '']; });
-  sheet.getRange(1, 1, 1, 5).setValues([['Class day', 'Canvas assignment', 'Note', '', 'Canvas assignments to pick from']])
-    .setFontWeight('bold');
+  sheet.getRange(1, 1, 1, 6).setValues([['Class day', 'Canvas assignment', 'Note', '',
+    'Canvas assignments to pick from', 'Points in Canvas']]).setFontWeight('bold');
+  sheet.getRange(1, 6).setNote('What the assignment is worth in Canvas, if not ' + COURSE.maxGrade + '. TAs still grade 0–' +
+    COURSE.maxGrade + ' in the app; the Canvas import scales each grade to fit (8 points: 10 -> 8, 9 -> 7.2). Blank = ' +
+    COURSE.maxGrade + '.');
   sheet.getRange(1, 1).setNote('Which Canvas assignment each class day\'s grades go into. The Canvas menu only ' +
     'fills in the assignment picked here, matched by the Canvas ID in parentheses; it never creates one. ' +
     'Change a day with the dropdown in column B. To add an assignment ' +
@@ -1203,7 +1383,8 @@ function assignmentsTab_(ss) {
   sheet.getRange(2, 1, rows.length, 1).setNumberFormat('@');        // keep "Fri 9/11" as text, not a date
   sheet.getRange(2, 1, rows.length, 3).setValues(rows);
   if (CANVAS_DAS.length) {
-    sheet.getRange(2, 5, CANVAS_DAS.length, 1).setValues(CANVAS_DAS.map(function (a) { return [a]; }));
+    var points = typeof CANVAS_POINTS === 'undefined' ? {} : CANVAS_POINTS;   // Settings.gs from before Dec 2026 has none
+    sheet.getRange(2, 5, CANVAS_DAS.length, 2).setValues(CANVAS_DAS.map(function (a) { return [a, points[a] || '']; }));
   }
   sheet.getRange(2, 2, rows.length, 1).setDataValidation(SpreadsheetApp.newDataValidation()
     .requireValueInRange(sheet.getRange(2, 5, 100, 1), true)
@@ -1212,7 +1393,7 @@ function assignmentsTab_(ss) {
       'from a Canvas gradebook export there first, exactly as it appears, e.g. "Discussion 1 (1234567)".')
     .build());
   sheet.setFrozenRows(1);
-  [90, 150, 380, 30, 210].forEach(function (w, i) { sheet.setColumnWidth(i + 1, w); });
+  [90, 150, 380, 30, 210, 110].forEach(function (w, i) { sheet.setColumnWidth(i + 1, w); });
   return sheet;
 }
 
@@ -1323,7 +1504,7 @@ function dayTab_(ss, date) {
 
   var roster = rosterData_();
   var rows = [];
-  COURSE.sections.forEach(function (s) {
+  sectionIds_().forEach(function (s) {
     roster[s].forEach(function (r) { rows.push([s, r[1], r[2], safeText_(r[0]), '', '', '', '', '', '']); });
   });
 
@@ -1435,7 +1616,7 @@ function timeValue_(v) {
 }
 
 function checkSection_(section) {
-  if (COURSE.sections.indexOf(section) < 0) throw new Error('Unknown section: ' + section);
+  if (sectionIds_().indexOf(section) < 0) throw new Error('Unknown section: ' + section);
   return section;
 }
 
@@ -1465,6 +1646,63 @@ function findRow_(sheet, section, student, p) {
 
 function logChange_(ss, when, date, section, student, before, after, who) {
   logTab_(ss).appendRow([when, tabName_(date), section, safeText_(student), before, after, safeText_(who)]);
+}
+
+/**
+ * True when a save would land on a grade it didn't know about: the cell holds something other than what the
+ * app expected (p.was) and other than the grade being saved, and someone else put it there. A page from before
+ * Nov 13 sends no list; it may fill an empty box or change its own TA's grade, but not someone else's.
+ */
+function beatenTo_(current, grade, was, lastBy, who) {
+  if (sameGrade_(current, grade)) return false;
+  var expected = Array.isArray(was) ? was.slice(0, 20) : [''];
+  for (var i = 0; i < expected.length; i++) {
+    if (sameGrade_(current, gradeValue_(expected[i]))) return false;
+  }
+  return !lastBy || normEmail_(lastBy) !== normEmail_(who);
+}
+
+function sameGrade_(a, b) {
+  a = a === null || a === undefined ? '' : String(a).trim();
+  b = b === null || b === undefined ? '' : String(b).trim();
+  if (a === '' || b === '') return a === b;
+  return Number(a) === Number(b);
+}
+
+/** A late flag as one string, the same way the app writes it: '' (not late), 'L' (late, no minutes) or 'L15'. */
+function lateKey_(late, minutes) {
+  return late ? 'L' + (minutes === '' || minutes === null || minutes === undefined ? '' : minutes) : '';
+}
+
+/** A save that arrived after someone else's change and so wasn't written: kept on its own tab, for checking. */
+function logConflict_(ss, when, date, section, student, kept, keptBy, refused, from) {
+  var sheet = ss.getSheetByName(CONFLICT_TAB);
+  if (!sheet) {
+    sheet = ss.insertSheet(CONFLICT_TAB);
+    sheet.getRange(1, 1, 1, CONFLICT_HEADER.length).setValues([CONFLICT_HEADER])
+      .setFontWeight('bold').setBackground('#e8edf2');
+    sheet.setFrozenRows(1);
+    sheet.getRange('A:A').setNumberFormat('ddd m/d h:mm:ss am/pm');
+    sheet.setColumnWidth(4, 200);
+    sheet.setColumnWidth(6, 200);
+    sheet.setColumnWidth(8, 200);
+  }
+  sheet.appendRow([when, tabName_(date), section, safeText_(student), kept, safeText_(keptBy), refused,
+                   safeText_(from)]);
+}
+
+/** A TA's name from the TA access tab's Who column, for "Lee entered 0 first"; else the start of the email. */
+function taName_(email) {
+  var e = normEmail_(email);
+  if (!e) return '';
+  var sheet = SpreadsheetApp.getActive().getSheetByName(ACCESS_TAB);
+  if (sheet && sheet.getLastRow() > 1) {
+    var rows = sheet.getRange(2, 1, sheet.getLastRow() - 1, 2).getValues();
+    for (var i = 0; i < rows.length; i++) {
+      if (normEmail_(rows[i][0]) === e && String(rows[i][1]).trim()) return String(rows[i][1]).trim();
+    }
+  }
+  return e.indexOf('@') > 0 ? e.slice(0, e.indexOf('@')) : String(email).trim();
 }
 
 /** Keeps the cached day current so every open copy of the app sees a change on its next poll. */
@@ -1514,22 +1752,23 @@ function tableValue_(v) {
 }
 
 /**
- * One of COURSE.sections, or null. Reads "DIS301", "dis301", a bare "301" (or 301), and Canvas's own
+ * One of the Sections tab's sections, or null. Reads "DIS301", "dis301", a bare "301" (or 301), and Canvas's own
  * section text ("E M A 303:DIS301 and E M A 303:LEC001"), so a Canvas export's Section column works as is.
  */
 function normSection_(v) {
   var s = String(v === null || v === undefined ? '' : v).trim().toUpperCase();
   if (!s) return null;
-  var i, upper = COURSE.sections.map(function (x) { return String(x).toUpperCase(); });
+  var ids = sectionIds_();
+  var i, upper = ids.map(function (x) { return String(x).toUpperCase(); });
   i = upper.indexOf(s);
-  if (i >= 0) return COURSE.sections[i];
+  if (i >= 0) return ids[i];
   var words = s.split(/[^A-Z0-9]+/);
   for (var w = 0; w < words.length; w++) {
     i = upper.indexOf(words[w]);
-    if (i >= 0) return COURSE.sections[i];
+    if (i >= 0) return ids[i];
   }
   if (/^\d+$/.test(s)) {
-    var hits = COURSE.sections.filter(function (x) { var m = String(x).match(/(\d+)$/); return m && Number(m[1]) === Number(s); });
+    var hits = ids.filter(function (x) { var m = String(x).match(/(\d+)$/); return m && Number(m[1]) === Number(s); });
     if (hits.length === 1) return hits[0];
   }
   return null;
