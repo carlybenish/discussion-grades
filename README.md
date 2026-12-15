@@ -1,8 +1,12 @@
 # Discussion Grades
 
-A live grading app for discussion sections. TAs enter grades on their phones, every grade lands in a Google Sheet
-as it's typed, and a menu in the Sheet turns a class day into a Canvas import file. It runs in your own UW Google
-account: no server, nothing to pay for, and the grades stay with you.
+A live attendance app for discussion sections. TAs mark who's here on their phones, note anyone who came late or
+left early, and flag a student who isn't participating or a group that's arguing. Every mark lands in a Google Sheet
+as it's made. It runs in your own UW Google account: no server, nothing to pay for, and the records stay with you.
+
+**Want TAs to enter grades instead?** The earlier grading version (0–10 grades, late steps, and a Canvas import file)
+is still available: [Grading version](https://github.com/carlybenish/discussion-grades/releases/tag/grading-version).
+Download its zip there and follow the setup guide inside.
 
 ## What's here
 
@@ -10,7 +14,7 @@ account: no server, nothing to pay for, and the grades stay with you.
 |---|---|
 | **Setup guide.pdf** | Start here. Setup takes about half an hour, and starting mid-semester is fine. |
 | **Code.gs**, **Index.html** | The app. You paste these into Google Apps Script and never edit them. |
-| **Settings.gs** | Your course's settings: name, sections (with times and rooms), class days, grades, late steps. You paste it once, then edit it. |
+| **Settings.gs** | Your course's settings: name, sections (with times and rooms), class days, the Late and Left early minutes. You paste it once, then edit it. |
 | **Example roster.csv** | Made-up students, showing what the Roster tab looks like once it's filled in. |
 
 To get a file onto your computer, click it, then click the download button (↓) at the top right of the file.
@@ -35,13 +39,27 @@ If you have a GitHub account, **Watch** this page (top right) to get an email wh
 
 Your settings used to be at the top of Code.gs. Move them before you paste the new Code.gs:
 
-1. In your current `Code.gs`, copy the **YOUR COURSE** block (from `var COURSE = {` to `};`) into a note. If you
-   filled in `CANVAS_DAS`, `DA_SCHEDULE` or `DA_NOTES` lower down, copy those too.
+1. In your current `Code.gs`, copy the **YOUR COURSE** block (from `var COURSE = {` to `};`) into a note.
 2. In Apps Script, click **+** next to Files, choose **Script**, and name it `Settings`.
 3. Paste **Settings.gs** from this page into it, then put your own values from step 1 back in.
 4. Then update Code.gs and Index.html as above.
 
 ## What's changed
+
+**December 15, 2026**
+
+- **The app takes attendance now, not grades.** TAs mark each student **Here** or **Absent**: **All here** marks a
+  whole group (or table), then Absent for anyone missing. **Late** and **Left early** take how many minutes. **Flags**:
+  a student *not participating*, a group *arguing*, or *Other*, each with an optional note, listed on a new **Flags**
+  tab. The All page counts unmarked students, absences and flags. Grades, the Canvas menu and the Canvas assignments
+  tab are gone.
+- **Still grading in the app? Don't update.** Your app keeps working as it is. The grading version, with its own
+  setup guide, is under [Releases](https://github.com/carlybenish/discussion-grades/releases/tag/grading-version).
+- **Switching a grading app to attendance:** update as above. Your `Settings` file works as it is: the Late button
+  keeps the minutes from your `lateSteps`, and the grade settings are ignored. To change the minutes, add a line like
+  `minuteSteps: [5, 10, 15, 20, 25, 26],` to the COURSE block. Past days' tabs keep their grades; the app shows a
+  grade there as Here and a 0 as Absent. The old Canvas tabs stay in the spreadsheet, untouched; delete them when
+  you're done with them.
 
 **December 9, 2026**
 

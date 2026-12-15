@@ -1,20 +1,18 @@
 /**
- * Live discussion grades
+ * Live discussion attendance
  *
- * A web app backed by this spreadsheet. TAs enter grades in the app; each
- * class day gets its own tab (e.g. "Fri 9/11") listing every student in every
- * section. A day's tab is created the first time anyone enters a grade
- * for that day. Every change is also appended to the "Change log" tab, so a
- * grade that gets overwritten can always be recovered.
+ * A web app backed by this spreadsheet. TAs mark each student Here or Absent in the app, note anyone
+ * who came late or left early (and by how many minutes), and flag group trouble: a student not
+ * participating, a group arguing, or anything else, with an optional note.
  *
- * The student list comes from the "Roster" tab (Section, Table, Group,
- * Student, plus Canvas ID columns). Roster → Update from Canvas builds and
- * updates it from a Canvas gradebook export; you can also edit it by hand.
- * The app picks up a change within a minute.
+ * Each class day gets its own tab (e.g. "Fri 9/11") listing every student in every section, created
+ * the first time anyone marks a student that day. Flags go on the "Flags" tab, one row per flag.
+ * Every change is also appended to the "Change log" tab, so anything that gets overwritten can
+ * always be recovered.
  *
- * The spreadsheet's Canvas menu turns any class-day tab into a file for
- * Canvas's Grades → Import. Each time it does, the "Export log" tab gets a
- * row saying who made the file, when, and for which day.
+ * The student list comes from the "Roster" tab (Section, Table, Group, Student, plus Canvas ID
+ * columns). Roster → Update from Canvas builds and updates it from a Canvas gradebook export; you
+ * can also edit it by hand. The app picks up a change within a minute.
  *
  * The sections, with each one's time and room, come from the "Sections" tab.
  * It starts out as COURSE.sections in Settings.gs; after that, the tab rules:
@@ -30,21 +28,25 @@ var SECTION_MINUTES = 50;      // used for a section whose Ends cell is blank
 // The "Sections" tab starts out as COURSE.sections (Settings.gs); after that, the tab rules.
 var ROSTER_TAB = 'Roster';
 var LOG_TAB = 'Change log';
-var CANVAS_TAB = 'Canvas import';
-var HAND_TAB = 'Enter by hand';
-var HAND_HEADER = ['Class day', 'Section', 'Table', 'Student', 'Grade', 'Entered in Canvas'];
-var ASSIGN_TAB = 'Canvas assignments';
-var EXPORT_LOG_TAB = 'Export log';
-var EXPORT_LOG_HEADER = ['When', 'Who', 'Class day', 'Canvas assignment', 'Grades in file', 'Enter by hand', 'No grade (left out)'];
-var DAY_HEADER = ['Section', 'Table', 'Group', 'Student', 'Grade', 'Entered by', 'Updated', 'Late', 'Late changed',
-                  'Minutes late'];
+var FLAGS_TAB = 'Flags';
+var FLAGS_HEADER = ['Class day', 'Section', 'Table', 'Group', 'Flag', 'Student', 'Note', 'Flagged by', 'When'];
+var DAY_HEADER = ['Section', 'Table', 'Group', 'Student', 'Attendance', 'Entered by', 'Updated', 'Late', 'Late changed',
+                  'Minutes late', 'Left early', 'Left changed', 'Minutes early'];
+var HERE = 'Here';
+var ABSENT = 'Absent';
 var LATE_MARK = 'Late';
+var LEFT_MARK = 'Left early';
+// Flags. A student flag is on one student; a group flag is on a whole group (the students at one table with one
+// group letter). Index.html shows these labels, so change them there too.
+var STUDENT_FLAGS = ['Not participating', 'Other'];
+var GROUP_FLAGS = ['Group arguing', 'Other (group)'];
+var NOTE_MAX = 300;            // characters in a flag's note
 var TA_TAB = 'TA Schedule';
 var ACCESS_TAB = 'TA access';
 var ACCESS_HEADER = ['Email', 'Who', 'Note'];
 var ACCESS_LOG_TAB = 'Access log';
 var ACCESS_LOG_HEADER = ['When', 'Email', 'What happened'];
-var LOG_HEADER = ['When', 'Class day', 'Section', 'Student', 'Old grade', 'New grade', 'Entered by'];
+var LOG_HEADER = ['When', 'Class day', 'Section', 'Student', 'Before', 'After', 'Entered by'];
 var CONFLICT_TAB = 'Not saved';   // saves refused because someone else changed that student first
 var CONFLICT_HEADER = ['When', 'Class day', 'Section', 'Student', 'Kept', 'Kept (entered by)', 'Not saved',
                        'Not saved (from)'];
@@ -59,7 +61,7 @@ function doGet() {
   if (problem) {
     return HtmlService.createHtmlOutput('<p style="font:16px/1.5 sans-serif;max-width:34em;margin:40px auto">' +
       '<b>The course settings (Settings.gs) need fixing.</b><br>' + escapeHtml_(problem) + '</p>')
-      .setTitle('Grades: setup problem');
+      .setTitle('Attendance: setup problem');
   }
   var email = normEmail_(currentEmail_());
   if (!email || !allowedEmails_()[email]) {
@@ -70,7 +72,7 @@ function doGet() {
   page.courseName = COURSE.name;
   page.courseJson = courseJson_();
   return page.evaluate()
-    .setTitle(COURSE.name + ' Grades')
+    .setTitle(COURSE.name + ' Attendance')
     .addMetaTag('viewport', 'width=device-width, initial-scale=1');
 }
 
@@ -80,11 +82,21 @@ function courseJson_() {
     classDays: COURSE.classDays,
     firstDay: COURSE.firstDay,
     lastDay: COURSE.lastDay,
-    maxGrade: COURSE.maxGrade,
-    defaultGrade: COURSE.defaultGrade,
-    lateSteps: COURSE.lateSteps,
-    storageKey: String(COURSE.name).toLowerCase().replace(/[^a-z0-9]+/g, '') || 'grades'
+    minuteSteps: minuteSteps_(),
+    storageKey: String(COURSE.name).toLowerCase().replace(/[^a-z0-9]+/g, '') || 'attendance'
   }).replace(/</g, '\\u003c').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
+}
+
+/**
+ * The Late and Left early buttons' choices, in minutes; the last means that many or more.
+ * COURSE.minuteSteps, or, in a Settings file from the grading version, the minutes of its lateSteps.
+ */
+function minuteSteps_() {
+  if (Array.isArray(COURSE.minuteSteps) && COURSE.minuteSteps.length) return COURSE.minuteSteps;
+  if (Array.isArray(COURSE.lateSteps) && COURSE.lateSteps.length) {
+    return COURSE.lateSteps.map(function (s) { return Array.isArray(s) ? s[0] : s; });
+  }
+  return [5, 10, 15, 20, 25, 26];
 }
 
 /** What's wrong with the COURSE block in Settings.gs, in words, or '' if nothing is. */
@@ -120,19 +132,15 @@ function courseProblem_() {
     }
   }
   if (!isDate(c.firstDay)) return 'firstDay should look like \'2027-01-20\' (year-month-day, in quotes).';
-  if (!isDate(c.lastDay)) return 'lastDay should look like \'2027-05-07\' (year-month-day, in quotes).';
+  if (!isDate(c.lastDay)) return 'lastDay should look like \'2027-04-30\' (year-month-day, in quotes).';
   if (utcDay_(c.lastDay) < utcDay_(c.firstDay)) return 'lastDay is before firstDay.';
   if (!classDays_().length) return 'No ' + c.classDays.join(' or ') + ' falls between firstDay and lastDay.';
-  if (!(c.maxGrade > 0 && c.maxGrade < 100)) return 'maxGrade should be a number from 1 to 99.';
-  if (!(c.defaultGrade >= 0 && c.defaultGrade <= c.maxGrade)) return 'defaultGrade should be from 0 to maxGrade.';
-  if (!Array.isArray(c.lateSteps) || !c.lateSteps.length) return 'lateSteps needs at least one step, e.g. [[5, 8]].';
-  for (i = 0; i < c.lateSteps.length; i++) {
-    var s = c.lateSteps[i];
-    if (!Array.isArray(s) || s.length !== 2 || !(s[0] > 0) || Math.floor(s[0]) !== s[0] ||
-        !(s[1] >= 0 && s[1] <= c.maxGrade)) {
-      return 'lateSteps: each step is [minutes, most they can get], e.g. [10, 7], with the grade from 0 to maxGrade.';
+  var steps = minuteSteps_();
+  for (i = 0; i < steps.length; i++) {
+    if (!(steps[i] > 0) || Math.floor(steps[i]) !== steps[i]) {
+      return 'minuteSteps: each step is a whole number of minutes, e.g. [5, 10, 15, 20, 25, 26].';
     }
-    if (i && s[0] <= c.lateSteps[i - 1][0]) return 'lateSteps: list the minutes from smallest to largest.';
+    if (i && steps[i] <= steps[i - 1]) return 'minuteSteps: list the minutes from smallest to largest.';
   }
   return '';
 }
@@ -141,11 +149,6 @@ function courseProblem_() {
 function utcDay_(s) {
   var p = String(s).split('-').map(Number);
   return Date.UTC(p[0], p[1] - 1, p[2]);
-}
-
-/** The Late button's choices, in minutes; the last means that late or later. */
-function lateChoices_() {
-  return COURSE.lateSteps.map(function (s) { return s[0]; });
 }
 
 /** A section's name, trimmed, if it's letters, numbers and spaces (up to 12 characters, like DIS301); '' if not. */
@@ -170,12 +173,13 @@ function sectionDefaults_() {
 /** Everything the app needs on first load. */
 function init() {
   requireTa_();
+  var ss = SpreadsheetApp.getActive();
   return {
     sections: sections_(),
     roster: rosterData_(),
     tas: taScheduleData_(),
     me: currentEmail_(),
-    sheetUrl: SpreadsheetApp.getActive().getUrl()
+    sheetUrl: ss.getUrl()
   };
 }
 
@@ -221,8 +225,11 @@ function rosterData_() {
 }
 
 /**
- * Grades for one class day:
- * {"DIS301|Name": [grade, enteredBy, updatedMs, table, group, late, lateChangedMs, minutesLate]}.
+ * One class day: {v, marks, flags}.
+ *   marks: {"DIS301|Name": [attendance, enteredBy, updatedMs, table, group, late, lateChangedMs, minutesLate,
+ *           leftEarly, leftChangedMs, minutesEarly]}
+ *   flags: {"s|DIS301|Name": [flag, note, flaggedBy, whenMs, table, group],
+ *           "g|DIS301|4|A": [flag, note, flaggedBy, whenMs, table, group, students]}
  * Pass back the version from the previous call; if nothing changed, only {v} comes back.
  */
 function getDay(date, knownVersion) {
@@ -230,24 +237,25 @@ function getDay(date, knownVersion) {
   checkDate_(date);
   var state = dayState_(date);
   if (knownVersion && knownVersion === state.v) return { v: state.v };
-  return { v: state.v, grades: JSON.parse(state.d) };
+  var d = JSON.parse(state.d);
+  return { v: state.v, marks: d.m, flags: d.f };
 }
 
 /**
- * Save one grade. p = {date, section, student, grade, was, table, group, by}; grade '' clears it.
+ * Mark one student Here or Absent. p = {date, section, student, att, was, table, group, by}; att '' clears it.
  *
- * p.was lists what the app expects the cell to hold right now: the grade it was showing, plus its own saves for
- * that student that are still on the way. If the cell holds anything else, entered by someone else, they got
- * there first: their grade stays, this one isn't written, and the answer says so (conflict: true) and carries
- * their grade. A save that sat on a phone without a connection can't land later on top of a grade another TA
- * entered in the meantime (this happened Fri 11/13). A TA's own earlier grade never blocks them.
+ * p.was lists what the app expects the cell to hold right now: what it was showing, plus its own saves for that
+ * student that are still on the way. If the cell holds anything else, entered by someone else, they got there
+ * first: theirs stays, this one isn't written, and the answer says so (conflict: true) and carries theirs. So a
+ * save that sat on a phone without a connection can't land later on top of what another TA entered in the
+ * meantime (this happened to grades on Fri 11/13). A TA's own earlier mark never blocks them.
  */
-function saveGrade(p) {
+function saveAttendance(p) {
   requireTa_();
   checkDate_(p.date);
   var section = checkSection_(p.section);
   var student = checkStudent_(p.student);
-  var grade = parseGrade_(p.grade);
+  var att = parseAttendance_(p.att);
   var who = currentEmail_() || String(p.by || '').trim().slice(0, 60);
 
   var lock = LockService.getScriptLock();
@@ -257,66 +265,162 @@ function saveGrade(p) {
     var sheet = dayTab_(ss, p.date);
     var at = findRow_(sheet, section, student, p);
     var now = new Date();
-    var current = gradeValue_(at.values[4]);
+    var current = attendanceValue_(at.values[4]);
     var lastBy = String(at.values[5] || '');
-    if (beatenTo_(current, grade, p.was, lastBy, who)) {
-      logConflict_(ss, now, p.date, section, student, current, lastBy, grade, who);
-      return { grade: current, by: lastBy, t: timeValue_(at.values[6]), conflict: true, byName: taName_(lastBy) };
+    if (beatenTo_(current, att, p.was, lastBy, who)) {
+      logConflict_(ss, now, p.date, section, student, current, lastBy, att, who);
+      return { att: current, by: lastBy, t: timeValue_(at.values[6]), conflict: true, byName: taName_(lastBy) };
     }
-    sheet.getRange(at.row, 5, 1, 3).setValues([[grade, safeText_(who), now]]);
-    logChange_(ss, now, p.date, section, student, gradeValue_(at.values[4]), grade, who);
+    sheet.getRange(at.row, 5, 1, 3).setValues([[att, safeText_(who), now]]);
+    if (current !== att) logChange_(ss, now, p.date, section, student, current, att, who);
     SpreadsheetApp.flush();
-    updateDayCache_(p.date, section + '|' + student,
-      [grade, who, now.getTime(), at.table, at.group, isLate_(at.values[7]), timeValue_(at.values[8]),
-       lateMinutes_(at.values[9])]);
-    return { grade: grade, by: who, t: now.getTime() };
+    var entry = markEntry_(at.values, at.table, at.group);
+    entry[0] = att; entry[1] = who; entry[2] = now.getTime();
+    updateDayCache_(p.date, 'm', section + '|' + student, entry);
+    return { att: att, by: who, t: now.getTime() };
   } finally {
     lock.releaseLock();
   }
 }
 
 /**
- * Flag (or unflag) a student as late for a class day, with or without a grade.
- * p = {date, section, student, late, minutes, was, table, group, by}. The flag shows in the day tab's Late column,
- * and how late (1–5, 6–10, 11–15, 16–20, 21–25 or 26+) in its Minutes late column.
- * p.was works the way it does for saveGrade, as lateKey_ strings: a late flag someone else changed first is kept.
- * (The day tab doesn't record who set a flag, so there's no exception for a TA's own earlier change here.)
+ * Flag (or unflag) a student as late. p = {date, section, student, late, minutes, was, table, group, by}.
+ * The flag shows in the day tab's Late column, and how late (1–5, 6–10, … 26+) in its Minutes late column.
  */
 function setLate(p) {
+  return setTimed_(p, TIMED.late, p.late === true);
+}
+
+/** The same for leaving early: p = {date, section, student, left, minutes, was, ...}; Left early / Minutes early. */
+function setLeft(p) {
+  return setTimed_(p, TIMED.left, p.left === true);
+}
+
+// The two flags that carry minutes: where each lives on a day tab, and how the Change log words it.
+var TIMED = {
+  late: { col: 8, mark: LATE_MARK, on: 'late', off: 'not late' },
+  left: { col: 11, mark: LEFT_MARK, on: 'left early', off: 'didn\'t leave early' }
+};
+
+/**
+ * Late and Left early work alike. p.was works the way it does for saveAttendance, as timedKey_ strings: a flag
+ * someone else changed first is kept. (The day tab doesn't record who set it, so a TA's own earlier change gets
+ * no exception here.)
+ */
+function setTimed_(p, kind, on) {
   requireTa_();
   checkDate_(p.date);
   var section = checkSection_(p.section);
   var student = checkStudent_(p.student);
-  var late = p.late === true;
-  var minutes = late ? lateMinutes_(p.minutes) : '';
+  var minutes = on ? minuteStep_(p.minutes) : '';
   var who = currentEmail_() || String(p.by || '').trim().slice(0, 60);
+  var c = kind.col - 1;     // its first column, counted from 0
 
   var lock = LockService.getScriptLock();
   lock.waitLock(20000);
   try {
     var ss = SpreadsheetApp.getActive();
     var sheet = dayTab_(ss, p.date);
-    ensureLateColumns_(sheet);
+    ensureColumns_(sheet);
     var at = findRow_(sheet, section, student, p);
-    var wasLate = isLate_(at.values[7]), wasMinutes = lateMinutes_(at.values[9]);
-    var before = lateText_(wasLate, wasMinutes);
-    var after = lateText_(late, minutes);
+    var wasOn = isMark_(at.values[c], kind.mark), wasMinutes = minuteStep_(at.values[c + 2]);
+    var before = timedText_(kind, wasOn, wasMinutes);
+    var after = timedText_(kind, on, minutes);
     var now = new Date();
-    // Pages from before Nov 13 send no list; they change late flags the way they always did.
-    if (Array.isArray(p.was) && lateKey_(wasLate, wasMinutes) !== lateKey_(late, minutes) &&
-        p.was.slice(0, 20).map(String).indexOf(lateKey_(wasLate, wasMinutes)) < 0) {
+    if (Array.isArray(p.was) && timedKey_(wasOn, wasMinutes) !== timedKey_(on, minutes) &&
+        p.was.slice(0, 20).map(String).indexOf(timedKey_(wasOn, wasMinutes)) < 0) {
       logConflict_(ss, now, p.date, section, student, before, '', after, who);
-      return { late: wasLate, minutes: wasMinutes, t: timeValue_(at.values[8]), conflict: true, byName: '' };
+      return { on: wasOn, minutes: wasMinutes, t: timeValue_(at.values[c + 1]), conflict: true, byName: '' };
     }
     // The time is kept even when the flag is cleared, so the newest change always wins in the app.
-    sheet.getRange(at.row, 10).setNumberFormat('@');    // plain text, so "1–5" can't turn into a date
-    sheet.getRange(at.row, 8, 1, 3).setValues([[late ? LATE_MARK : '', now, minutesCell_(minutes)]]);
+    sheet.getRange(at.row, kind.col + 2).setNumberFormat('@');    // plain text, so "1–5" can't turn into a date
+    sheet.getRange(at.row, kind.col, 1, 3).setValues([[on ? kind.mark : '', now, minutesCell_(minutes)]]);
     if (before !== after) logChange_(ss, now, p.date, section, student, before, after, who);
     SpreadsheetApp.flush();
-    updateDayCache_(p.date, section + '|' + student,
-      [gradeValue_(at.values[4]), String(at.values[5] || ''), timeValue_(at.values[6]), at.table, at.group,
-       late, now.getTime(), minutes]);
-    return { late: late, minutes: minutes, t: now.getTime() };
+    var entry = markEntry_(at.values, at.table, at.group);
+    var e = kind === TIMED.late ? 5 : 8;
+    entry[e] = on; entry[e + 1] = now.getTime(); entry[e + 2] = minutes;
+    updateDayCache_(p.date, 'm', section + '|' + student, entry);
+    return { on: on, minutes: minutes, t: now.getTime() };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/**
+ * Flag one student, change the flag or its note, or clear it (flag ''). p = {date, section, student, flag, note,
+ * was, table, group, by}. The flag is a row on the Flags tab; clearing it removes the row (the Change log keeps it).
+ * p.was lists the flags the app expects (as for saveAttendance), so a flag another TA changed first is kept.
+ */
+function setFlag(p) {
+  requireTa_();
+  checkDate_(p.date);
+  var section = checkSection_(p.section);
+  var student = checkStudent_(p.student);
+  var flag = checkFlag_(p.flag, STUDENT_FLAGS);
+  var place = { table: tableValue_(p.table), group: String(p.group || '').trim().slice(0, 2).toUpperCase() };
+  return writeFlag_(p, { section: section, student: student, group: false }, flag, place);
+}
+
+/**
+ * Flag a whole group: the students at one table with one group letter (or the whole table, if it has no groups).
+ * p = {date, section, table, group, flag, note, was, by}. One row on the Flags tab names every student in it.
+ */
+function setGroupFlag(p) {
+  requireTa_();
+  checkDate_(p.date);
+  var section = checkSection_(p.section);
+  var table = tableValue_(p.table);
+  if (table === '') throw new Error('Missing table.');
+  var group = String(p.group || '').trim().slice(0, 2).toUpperCase();
+  var flag = checkFlag_(p.flag, GROUP_FLAGS);
+  var names = (rosterData_()[section] || []).filter(function (r) {
+    return String(r[1]) === String(table) && r[2] === group;
+  }).map(function (r) { return r[0]; });
+  return writeFlag_(p, { section: section, table: table, groupLetter: group, group: true, names: names }, flag,
+                    { table: table, group: group });
+}
+
+function writeFlag_(p, target, flag, place) {
+  var note = flag ? cleanNote_(p.note) : '';
+  var who = currentEmail_() || String(p.by || '').trim().slice(0, 60);
+  var label = tabName_(p.date);
+  var section = target.section;
+  var name = target.group ? groupName_(place.table, place.group) : target.student;
+  var key = target.group ? groupKey_(section, place.table, place.group) : 's|' + section + '|' + target.student;
+
+  var lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    var ss = SpreadsheetApp.getActive();
+    var sheet = flagsTab_(ss);
+    var rows = flagRows_(sheet).filter(function (f) {
+      return f.day === label && f.section === section && f.isGroup === target.group &&
+        (target.group ? String(f.table) === String(place.table) && f.group === place.group : f.student === target.student);
+    });
+    var cur = rows[0] || { flag: '', note: '', by: '', when: 0 };
+    var now = new Date();
+    if (Array.isArray(p.was) && cur.flag !== flag && p.was.slice(0, 20).map(String).indexOf(cur.flag) < 0 &&
+        (!cur.by || normEmail_(cur.by) !== normEmail_(who))) {
+      logConflict_(ss, now, p.date, section, name, flagText_(cur.flag, cur.note), cur.by, flagText_(flag, note), who);
+      return { flag: cur.flag, note: cur.note, by: cur.by, t: cur.when, conflict: true, byName: taName_(cur.by) };
+    }
+    var students = target.group ? target.names.join('; ') : target.student;
+    if (!flag) {
+      rows.slice().reverse().forEach(function (f) { sheet.deleteRow(f.row); });   // bottom first, so rows don't shift
+    } else {
+      var at = rows.length ? rows[0].row : Math.max(sheet.getLastRow(), 1) + 1;
+      sheet.getRange(at, 1).setNumberFormat('@');     // keep "Fri 9/11" as text, not a date
+      sheet.getRange(at, 1, 1, FLAGS_HEADER.length).setValues([[label, section, place.table, place.group, flag,
+        safeText_(students), safeText_(note), safeText_(who), now]]);
+    }
+    var before = flagText_(cur.flag, cur.note), after = flagText_(flag, note);
+    if (before !== after) logChange_(ss, now, p.date, section, name, before, after, who);
+    SpreadsheetApp.flush();
+    updateDayCache_(p.date, 'f', key, flag
+      ? [flag, note, who, now.getTime(), place.table, place.group].concat(target.group ? [students] : [])
+      : null);
+    return { flag: flag, note: note, by: who, t: now.getTime() };
   } finally {
     lock.releaseLock();
   }
@@ -502,26 +606,108 @@ function clockMinutes_(text) {
   return h * 60 + min;
 }
 
-// ---------------------------------------------------------------- Canvas
+// ---------------------------------------------------------------- Menus and class days
 
-// CANVAS_DAS, CANVAS_POINTS, DA_SCHEDULE and DA_NOTES (all optional) are in Settings.gs.
-
-/** Adds the Roster, Canvas and TA access menus to the spreadsheet (visible to editors, e.g. the head TA). */
+/** Adds the Roster, Attendance and TA access menus to the spreadsheet (visible to editors, e.g. the head TA). */
 function onOpen() {
   var ui = SpreadsheetApp.getUi();
   ui.createMenu('Roster')
     .addItem('Update from Canvas…', 'showRosterImport')
     .addToUi();
-  ui.createMenu('Canvas')
-    .addItem('Make Canvas import from this day', 'makeCanvasImport')
-    .addItem('Show Canvas assignment list', 'showAssignments')
-    .addItem('Export log', 'showExportLog')
+  ui.createMenu('Attendance')
+    .addItem('Flags', 'showFlags')
     .addToUi();
   ui.createMenu('TA access')
     .addItem('Who can open the app', 'showAccess')
     .addItem('Add the TAs from the roster', 'addTasFromRoster')
     .addItem('Blocked sign-ins', 'showAccessLog')
     .addToUi();
+}
+
+/** Opens the "Flags" tab: every flag TAs have raised, one row each. */
+function showFlags() {
+  var ss = SpreadsheetApp.getActive();
+  ss.setActiveSheet(flagsTab_(ss));
+}
+
+/** Every class day of the semester as tab names ("Wed 9/2" ...), from the COURSE block. */
+function classDays_() {
+  var out = [];
+  for (var t = utcDay_(COURSE.firstDay); t <= utcDay_(COURSE.lastDay); t += 86400000) {
+    var d = new Date(t);
+    if (COURSE.classDays.indexOf(WEEKDAYS[d.getUTCDay()]) >= 0) {
+      out.push(WEEKDAYS[d.getUTCDay()] + ' ' + (d.getUTCMonth() + 1) + '/' + d.getUTCDate());
+    }
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------- Flags tab
+
+function flagsTab_(ss) {
+  var sheet = ss.getSheetByName(FLAGS_TAB);
+  if (sheet) return sheet;
+  try {
+    sheet = ss.insertSheet(FLAGS_TAB);
+  } catch (e) {
+    return ss.getSheetByName(FLAGS_TAB);
+  }
+  sheet.getRange(1, 1, 1, FLAGS_HEADER.length).setValues([FLAGS_HEADER])
+    .setFontWeight('bold').setBackground('#e8edf2');
+  sheet.getRange(1, 1).setNote('One row per flag a TA has raised in the app: a student not participating, a group ' +
+    'arguing, or something else (Other), with the TA\'s note. A group flag names every student in the group. ' +
+    'Clearing a flag in the app removes its row; the Change log keeps every change.');
+  sheet.setFrozenRows(1);
+  sheet.getRange('A:A').setNumberFormat('@');
+  sheet.getRange('I:I').setNumberFormat('ddd m/d h:mm am/pm');
+  [80, 70, 50, 50, 130, 260, 320, 200, 130].forEach(function (w, i) { sheet.setColumnWidth(i + 1, w); });
+  return sheet;
+}
+
+/** The Flags tab's rows: [{row, day, section, table, group, flag, student, note, by, when, isGroup}]. */
+function flagRows_(sheet) {
+  var last = sheet.getLastRow();
+  if (last < 2) return [];
+  return sheet.getRange(2, 1, last - 1, FLAGS_HEADER.length).getValues().map(function (r, i) {
+    var flag = String(r[4]).trim();
+    return {
+      row: i + 2, day: dayLabel_(r[0]), section: normSection_(r[1]), table: tableValue_(r[2]),
+      group: String(r[3]).trim().toUpperCase(), flag: flag, student: String(r[5]).replace(/^'/, '').trim(),
+      note: String(r[6]).replace(/^'/, '').trim(), by: String(r[7]).trim(), when: timeValue_(r[8]),
+      isGroup: GROUP_FLAGS.indexOf(flag) >= 0
+    };
+  }).filter(function (f) { return f.day && f.section && f.flag; });
+}
+
+/** "Group 4A", or "Table 4" for a table without group letters. */
+function groupName_(table, group) {
+  return group ? 'Group ' + table + group : 'Table ' + table;
+}
+
+function groupKey_(section, table, group) {
+  return 'g|' + section + '|' + table + '|' + group;
+}
+
+/** For the Change log: "no flag", "Not participating", or "Other: left the room twice". */
+function flagText_(flag, note) {
+  return !flag ? 'no flag' : flag + (note ? ': ' + note : '');
+}
+
+function checkFlag_(v, allowed) {
+  var s = String(v === null || v === undefined ? '' : v).trim();
+  if (s && allowed.indexOf(s) < 0) throw new Error('Unknown flag: ' + s);
+  return s;
+}
+
+function cleanNote_(v) {
+  return String(v === null || v === undefined ? '' : v).replace(/[\u0000-\u001f\u007f]+/g, ' ')
+    .replace(/\s+/g, ' ').trim().slice(0, NOTE_MAX);
+}
+
+/** "Fri 9/11" from a tab-name string, or from a date (Sheets sometimes turns one into the other). */
+function dayLabel_(v) {
+  if (v instanceof Date) return WEEKDAYS[v.getDay()] + ' ' + (v.getMonth() + 1) + '/' + v.getDate();
+  return String(v).trim();
 }
 
 /* ------------------------------------------------------------------ *
@@ -535,7 +721,7 @@ function onOpen() {
  * - A student who changed sections moves to the new one, highlighted so their table can be checked.
  * - Students who aren't in the file are listed, and removed only if the box is ticked.
  * - A name that changed in Canvas is listed but left alone: each class day's tab keeps the names
- *   it was made with, so renaming here would unlink those days from the student's Canvas IDs.
+ *   it was made with, so renaming here would unlink those days from the student.
  * - Two new students with one name in one section get their login added, e.g. "Lee, Sam (slee4)",
  *   since the app tells students apart by section and name.
  * ------------------------------------------------------------------ */
@@ -545,6 +731,9 @@ var ROSTER_NEW_HEADER = ['Section', 'Table', 'Group', 'Student', 'Canvas ID', 'S
 var ROSTER_ID_HEADERS = ['Canvas ID', 'SIS User ID', 'SIS Login ID', 'Canvas section'];
 var ROSTER_FLAG_COLOR = '#fff2a8';   // new students and section changes
 var ROSTER_ONE_BY_ONE = 25;          // more additions than this go in at the bottom in one go, still in order
+
+/** A student's name for matching: spaces evened out, any case. */
+function nameKey_(s) { return String(s).replace(/\s+/g, ' ').trim().toLowerCase(); }
 
 /** Opens the "Update the roster from Canvas" window. */
 function showRosterImport() {
@@ -974,14 +1163,14 @@ var ROSTER_DIALOG_HTML = `<!doctype html>
       } else {
         removeBox = el('input');
         removeBox.type = 'checkbox';
-        nodes.push(el('label', '', [removeBox, el('span', '', 'Remove them from the Roster tab. Grades they ' +
-          'already have stay on past days\\' tabs.')]));
+        nodes.push(el('label', '', [removeBox, el('span', '', 'Remove them from the Roster tab. Their ' +
+          'attendance on past days stays on those days\\' tabs.')]));
       }
     }
     if (s.renamed.length) {
       nodes.push(el('h4', '', 'Named differently in Canvas (' + s.renamed.length + ')'));
       nodes.push(el('p', 'note', 'Their Roster names are kept, because past days\\' tabs use them. To change one, ' +
-        'edit the Roster tab before anyone grades that student.'));
+        'edit the Roster tab before anyone marks that student.'));
       nodes.push(list(s.renamed, function (r) { return r.name + ' (Canvas: ' + r.canvas + ')'; }));
     }
     if (s.madeUnique.length) {
@@ -1107,7 +1296,7 @@ function taNamesFromRoster_() {
   return out.sort(function (a, b) { return a.localeCompare(b); });
 }
 
-/** Yellow means this row lets nobody in yet, the same way a yellow day row means no grade yet. */
+/** Yellow means this row lets nobody in yet, the same way a yellow day row means nobody has marked that student. */
 function markPendingAccess_(sheet) {
   var last = sheet.getLastRow();
   if (last < 2) return;
@@ -1123,333 +1312,6 @@ function showAccessLog() {
   var ss = SpreadsheetApp.getActive();
   ss.setActiveSheet(accessLogTab_(ss));
 }
-
-/** Opens the "Canvas assignments" tab, creating it if it's missing. */
-function showAssignments() {
-  var ss = SpreadsheetApp.getActive();
-  ss.setActiveSheet(ss.getSheetByName(ASSIGN_TAB) || assignmentsTab_(ss));
-}
-
-/** Opens the "Export log" tab: every Canvas import file made, by whom and when. */
-function showExportLog() {
-  var ss = SpreadsheetApp.getActive();
-  ss.setActiveSheet(exportLogTab_(ss));
-}
-
-/**
- * Turns the class-day tab you're looking at into a "Canvas import" tab laid out
- * the way Canvas's Grades → Import expects. Students are matched to Canvas by the
- * IDs in the Roster tab. Students with no grade are left out, so Canvas leaves
- * them alone rather than entering anything. Grades only ever go into the existing
- * Canvas assignment set for that day on the "Canvas assignments" tab, never a new one.
- */
-function makeCanvasImport() {
-  var ss = SpreadsheetApp.getActive();
-  var ui = SpreadsheetApp.getUi();
-  var day = ss.getActiveSheet();
-  var dayName = day.getName();
-  if (!/^(Sun|Mon|Tue|Wed|Thu|Fri|Sat) \d{1,2}\/\d{1,2}$/.test(dayName)) {
-    ui.alert('First click the tab for the class day you want (like "Fri 9/11"), ' +
-      'then choose Canvas → Make Canvas import from this day.');
-    return;
-  }
-  var ids = canvasIds_(ss);
-  if (!ids) {
-    ui.alert('The Roster tab has no Canvas IDs. It needs "Canvas ID", "SIS User ID", ' +
-      '"SIS Login ID" and "Canvas section" columns.');
-    return;
-  }
-
-  // Canvas matches an import column to an existing assignment by the ID in parentheses.
-  // A column without one would make Canvas create a new assignment, so never send that.
-  var pick = assignmentFor_(ss, dayName);
-  if (!pick.title) {
-    ui.alert('No Canvas assignment is set for ' + dayName + '.\n\nPick one in column B of the "' +
-      ASSIGN_TAB + '" tab, then run this again.' + (pick.note ? '\n\nNote on that row: ' + pick.note : ''));
-    return;
-  }
-  if (!/\(\d+\)$/.test(pick.title)) {
-    ui.alert('"' + pick.title + '" has no Canvas ID, so Canvas would create a new assignment instead of ' +
-      'filling in the existing one.\n\nPick the assignment from the dropdown on the "' + ASSIGN_TAB +
-      '" tab (it looks like "Discussion 1 (1234567)"), then run this again.');
-    return;
-  }
-  var points = pick.points;
-  if (!points) {
-    ui.alert('The "Points in Canvas" cell (column F) next to ' + pick.title + ' on the "' + ASSIGN_TAB +
-      '" tab says "' + pick.pointsText + '". It needs a number like 8, or a blank for ' + COURSE.maxGrade + '.');
-    return;
-  }
-  var scaled = points !== COURSE.maxGrade;
-  var answer = ui.alert('Canvas import for ' + dayName,
-    dayName + ' grades will go into the existing Canvas assignment ' + pick.title + '.' +
-    (scaled ? '\n\n' + pick.title + ' is out of ' + points + ' points in Canvas, so each grade is scaled to fit: ' +
-      COURSE.maxGrade + ' → ' + points + ', 9 → ' + scaleGrade_(9, points) + ', 0 → 0.' : '') +
-    (pick.others.length ? '\n\nHeads up: ' + pick.others.join(', ') + (pick.others.length === 1 ? ' is' : ' are') +
-      ' also set to ' + pick.title + ' on the "' + ASSIGN_TAB + '" tab. For anyone graded on both days, ' +
-      'this import replaces the other day\'s grade in Canvas.' : '') +
-    '\n\nMake the import file?', ui.ButtonSet.YES_NO);
-  if (answer !== ui.Button.YES) return;
-  var title = pick.title;
-
-  var rows = [
-    ['Student', 'ID', 'SIS User ID', 'SIS Login ID', 'Section', title],
-    ['    Points Possible', '', '', '', '', points]
-  ];
-  var ungraded = 0;
-  var unmatched = [];
-  var last = day.getLastRow();
-  var values = last > 1 ? day.getRange(2, 1, last - 1, 5).getValues() : [];
-  values.forEach(function (r) {
-    var student = String(r[3]).trim();
-    if (!student) return;
-    var grade = gradeValue_(r[4]);
-    if (grade === '') { ungraded++; return; }
-    grade = scaleGrade_(grade, points);
-    var who = canvasIdFor_(ids, r[0], student);
-    if (!who) {
-      unmatched.push({ section: normSection_(r[0]) || String(r[0]), table: tableValue_(r[1]), student: student, grade: grade });
-      return;
-    }
-    rows.push([student, who[0], who[1], who[2], who[3], grade]);
-  });
-
-  var tab = ss.getSheetByName(CANVAS_TAB) || ss.insertSheet(CANVAS_TAB);
-  tab.clear();
-  tab.getRange(1, 2, rows.length, 3).setNumberFormat('@');   // keep IDs as text
-  tab.getRange(1, 1, rows.length, 6).setValues(rows);
-  tab.getRange(1, 1, 1, 6).setFontWeight('bold');
-  tab.setFrozenRows(1);
-  tab.autoResizeColumns(1, 6);
-  updateHandTab_(ss, dayName, unmatched);
-  logExport_(ss, dayName, title, rows.length - 2, unmatched.length, ungraded);
-  ss.setActiveSheet(tab);
-
-  var msg = (rows.length - 2) + ' grades for ' + dayName + ' are in the "' + CANVAS_TAB + '" tab' +
-    (scaled ? ', scaled to ' + points + ' points' : '') + '.\n\n' +
-    'To upload them:\n' +
-    '1. File → Download → Comma-separated values (.csv)\n' +
-    '2. In Canvas: Grades → Import → choose that file → Upload Data, then confirm.';
-  if (ungraded) {
-    msg += '\n\n' + ungraded + ' students have no grade for this day. They were left out, so Canvas won\'t change them.';
-  }
-  if (unmatched.length) {
-    msg += '\n\n' + (unmatched.length === 1 ? 'This student isn\'t' : 'These students aren\'t') +
-      ' on the Roster tab, so there\'s no Canvas ID to match and they\'re not in the file:\n' +
-      unmatched.map(function (m) { return m.student + ' (' + m.section + '): ' + m.grade; }).join('\n') +
-      '\n\nThey\'re listed on the "' + HAND_TAB + '" tab. Enter those grades in Canvas by hand, ' +
-      'then tick "Entered in Canvas".';
-  }
-  ui.alert('Canvas import ready', msg, ui.ButtonSet.OK);
-}
-
-function exportLogTab_(ss) {
-  var sheet = ss.getSheetByName(EXPORT_LOG_TAB);
-  if (sheet) return sheet;
-  sheet = ss.insertSheet(EXPORT_LOG_TAB);
-  sheet.getRange(1, 1, 1, EXPORT_LOG_HEADER.length).setValues([EXPORT_LOG_HEADER])
-    .setFontWeight('bold').setBackground('#e8edf2');
-  sheet.setFrozenRows(1);
-  sheet.getRange(1, 1).setNote('A row every time someone runs Canvas → Make Canvas import from this day. ' +
-    'It records who made the file, not whether it was uploaded: the download and the Canvas upload happen ' +
-    'outside this sheet. Canvas\'s Gradebook History shows who changed grades there. ' +
-    'To see what grades a file held, look at the Change log for that day up to this time.');
-  sheet.getRange('A:A').setNumberFormat('ddd m/d h:mm:ss am/pm');
-  [170, 260, 90, 180, 110, 110, 140].forEach(function (w, i) { sheet.setColumnWidth(i + 1, w); });
-  return sheet;
-}
-
-/** Adds a row to the Export log tab. Newest at the bottom, like the Change log. */
-function logExport_(ss, dayName, title, inFile, byHand, ungraded) {
-  try {
-    exportLogTab_(ss).appendRow([new Date(), safeText_(currentEmail_() || '(unknown)'),
-      dayName, safeText_(title), inFile, byHand, ungraded]);
-  } catch (e) {
-    // The import file is already made; a failed log line shouldn't hide that.
-  }
-}
-
-/**
- * Keeps a running list of graded students the Canvas import couldn't include (not on the
- * Roster tab), so the list outlives the pop-up. Re-running the menu for a day replaces that
- * day's rows; other days' rows and their ticks stay. A tick carries over only if the grade
- * hasn't changed since it was entered in Canvas.
- */
-function updateHandTab_(ss, dayName, missing) {
-  var sheet = ss.getSheetByName(HAND_TAB);
-  if (!sheet) {
-    if (!missing.length) return;
-    sheet = ss.insertSheet(HAND_TAB);
-    sheet.getRange(1, 1, 1, HAND_HEADER.length).setValues([HAND_HEADER])
-      .setFontWeight('bold').setBackground('#e8edf2');
-    sheet.getRange(1, 1).setNote('Students graded in the app who aren\'t on the Roster tab, so the Canvas import ' +
-      'can\'t include them. Enter each grade in Canvas by hand, then tick "Entered in Canvas". Adding the student ' +
-      '(with their Canvas IDs) to the Roster tab and re-running the Canvas menu for that day moves them into the ' +
-      'import file and off this list.');
-    sheet.setFrozenRows(1);
-    [90, 70, 55, 220, 60, 130].forEach(function (w, i) { sheet.setColumnWidth(i + 1, w); });
-  }
-
-  var last = sheet.getLastRow();
-  var old = last > 1 ? sheet.getRange(2, 1, last - 1, HAND_HEADER.length).getValues() : [];
-  var tickedGrade = {};
-  var rows = [];
-  old.forEach(function (r) {
-    var student = String(r[3]).trim();
-    if (!student) return;
-    var day = dayLabel_(r[0]);
-    if (day === dayName) {
-      if (r[5] === true) tickedGrade[r[1] + '|' + nameKey_(student)] = String(r[4]);
-    } else {
-      rows.push([day, r[1], r[2], student, r[4], r[5] === true]);
-    }
-  });
-  missing.forEach(function (m) {
-    var ticked = tickedGrade[m.section + '|' + nameKey_(m.student)] === String(m.grade);
-    rows.push([dayName, m.section, m.table, m.student, m.grade, ticked]);
-  });
-  rows.sort(function (a, b) {
-    return dayOrder_(b[0]) - dayOrder_(a[0]) || String(a[1]).localeCompare(String(b[1])) ||
-      String(a[3]).localeCompare(String(b[3]));
-  });
-
-  if (last > 1) sheet.getRange(2, 1, last - 1, HAND_HEADER.length).clearContent().removeCheckboxes();
-  if (!rows.length) return;
-  rows.forEach(function (r) { r[3] = safeText_(r[3]); });
-  sheet.getRange(2, 1, rows.length, 1).setNumberFormat('@');    // keep "Fri 9/11" as text, not a date
-  sheet.getRange(2, 6, rows.length, 1).insertCheckboxes();      // before setValues: this resets the cells
-  sheet.getRange(2, 1, rows.length, HAND_HEADER.length).setValues(rows);
-}
-
-/** A class-day cell back as its tab name, even if Sheets turned it into a date. */
-function dayLabel_(v) {
-  if (v instanceof Date) return WEEKDAYS[v.getDay()] + ' ' + (v.getMonth() + 1) + '/' + v.getDate();
-  return String(v).trim();
-}
-
-/** "Fri 9/11" -> 911, for ordering class days within a semester. */
-function dayOrder_(name) {
-  var m = String(name).match(/(\d{1,2})\/(\d{1,2})/);
-  return m ? Number(m[1]) * 100 + Number(m[2]) : 0;
-}
-
-/**
- * {title, note, others, points, pointsText}: the Canvas assignment set for a class day, any other days set
- * to the same one, and what it's worth in Canvas (column F beside it in the pick list; blank = COURSE.maxGrade).
- * points is 0 when that cell isn't a usable number; pointsText is what the cell says.
- */
-function assignmentFor_(ss, dayName) {
-  var sheet = ss.getSheetByName(ASSIGN_TAB) || assignmentsTab_(ss);
-  var last = sheet.getLastRow();
-  var rows = last > 1 ? sheet.getRange(2, 1, last - 1, 6).getValues() : [];
-  var out = { title: '', note: '', others: [], points: COURSE.maxGrade, pointsText: '' };
-  rows.forEach(function (r) {
-    if (dayLabel_(r[0]) === dayName) { out.title = String(r[1]).trim(); out.note = String(r[2]).trim(); }
-  });
-  if (out.title) {
-    rows.forEach(function (r) {
-      var d = dayLabel_(r[0]);
-      if (d && d !== dayName && String(r[1]).trim() === out.title) out.others.push(d);
-      if (String(r[4]).trim() === out.title && String(r[5]).trim() !== '') out.pointsText = String(r[5]).trim();
-    });
-  }
-  if (out.pointsText) {
-    var n = Number(out.pointsText);
-    out.points = isFinite(n) && n > 0 ? n : 0;
-  }
-  return out;
-}
-
-/** A grade out of COURSE.maxGrade as points out of `points`, to 2 decimals (8 points: 10 -> 8, 9 -> 7.2). */
-function scaleGrade_(grade, points) {
-  var n = Number(grade);
-  if (points === COURSE.maxGrade || grade === '' || !isFinite(n)) return grade;
-  return Math.round(n * points / COURSE.maxGrade * 100) / 100;
-}
-
-/** Creates the "Canvas assignments" tab: every class day, its assignment (from DA_SCHEDULE), and a pick list. */
-function assignmentsTab_(ss) {
-  var sheet = ss.insertSheet(ASSIGN_TAB);
-  var rows = classDays_().map(function (d) { return [d, DA_SCHEDULE[d] || '', DA_NOTES[d] || '']; });
-  sheet.getRange(1, 1, 1, 6).setValues([['Class day', 'Canvas assignment', 'Note', '',
-    'Canvas assignments to pick from', 'Points in Canvas']]).setFontWeight('bold');
-  sheet.getRange(1, 6).setNote('What the assignment is worth in Canvas, if not ' + COURSE.maxGrade + '. TAs still grade 0–' +
-    COURSE.maxGrade + ' in the app; the Canvas import scales each grade to fit (8 points: 10 -> 8, 9 -> 7.2). Blank = ' +
-    COURSE.maxGrade + '.');
-  sheet.getRange(1, 1).setNote('Which Canvas assignment each class day\'s grades go into. The Canvas menu only ' +
-    'fills in the assignment picked here, matched by the Canvas ID in parentheses; it never creates one. ' +
-    'Change a day with the dropdown in column B. To add an assignment ' +
-    'to the dropdown, put its column name from a Canvas gradebook export in column E.');
-  sheet.getRange(2, 1, rows.length, 1).setNumberFormat('@');        // keep "Fri 9/11" as text, not a date
-  sheet.getRange(2, 1, rows.length, 3).setValues(rows);
-  if (CANVAS_DAS.length) {
-    var points = typeof CANVAS_POINTS === 'undefined' ? {} : CANVAS_POINTS;   // Settings.gs from before Dec 2026 has none
-    sheet.getRange(2, 5, CANVAS_DAS.length, 2).setValues(CANVAS_DAS.map(function (a) { return [a, points[a] || '']; }));
-  }
-  sheet.getRange(2, 2, rows.length, 1).setDataValidation(SpreadsheetApp.newDataValidation()
-    .requireValueInRange(sheet.getRange(2, 5, 100, 1), true)
-    .setAllowInvalid(false)
-    .setHelpText('Pick from the list in column E. If an assignment is missing, add its column name ' +
-      'from a Canvas gradebook export there first, exactly as it appears, e.g. "Discussion 1 (1234567)".')
-    .build());
-  sheet.setFrozenRows(1);
-  [90, 150, 380, 30, 210, 110].forEach(function (w, i) { sheet.setColumnWidth(i + 1, w); });
-  return sheet;
-}
-
-/** Every class day of the semester as tab names ("Wed 9/2" ...), from the COURSE block. */
-function classDays_() {
-  var out = [];
-  for (var t = utcDay_(COURSE.firstDay); t <= utcDay_(COURSE.lastDay); t += 86400000) {
-    var d = new Date(t);
-    if (COURSE.classDays.indexOf(WEEKDAYS[d.getUTCDay()]) >= 0) {
-      out.push(WEEKDAYS[d.getUTCDay()] + ' ' + (d.getUTCMonth() + 1) + '/' + d.getUTCDate());
-    }
-  }
-  return out;
-}
-
-/**
- * Canvas IDs from the Roster tab, or null if it has none: {bySection: {"DIS301|name": ids}, byName: {name: ids}},
- * where ids = [Canvas ID, SIS User ID, SIS Login ID, Canvas section]. A key two students share maps to null.
- */
-function canvasIds_(ss) {
-  var values = ss.getSheetByName(ROSTER_TAB).getDataRange().getValues();
-  var header = values[0].map(function (h) { return String(h).trim().toLowerCase(); });
-  var col = {
-    rosterSection: header.indexOf('section'),
-    student: header.indexOf('student'),
-    id: header.indexOf('canvas id'),
-    sis: header.indexOf('sis user id'),
-    login: header.indexOf('sis login id'),
-    section: header.indexOf('canvas section')
-  };
-  if (col.student < 0 || col.id < 0) return null;
-  var cell = function (row, c) { return c < 0 ? '' : String(row[c]).trim(); };
-  var out = { bySection: Object.create(null), byName: Object.create(null) };
-  var put = function (map, k, ids) { map[k] = k in map ? null : ids; };
-  for (var i = 1; i < values.length; i++) {
-    var name = cell(values[i], col.student);
-    var id = cell(values[i], col.id);
-    if (!name || !id) continue;
-    var ids = [id, cell(values[i], col.sis), cell(values[i], col.login), cell(values[i], col.section)];
-    put(out.bySection, normSection_(values[i][col.rosterSection]) + '|' + nameKey_(name), ids);
-    put(out.byName, nameKey_(name), ids);
-  }
-  return out;
-}
-
-/**
- * A day-tab student's Canvas IDs, or null. Matched by section and name; a walk-in graded in another
- * section (say, after switching) is matched by name alone if no one else has that name. Two students
- * with one name in one section match nobody, so a grade can never go to the wrong one.
- */
-function canvasIdFor_(ids, section, student) {
-  var k = normSection_(section) + '|' + nameKey_(student);
-  return k in ids.bySection ? ids.bySection[k] : ids.byName[nameKey_(student)] || null;
-}
-
-function nameKey_(s) { return String(s).replace(/\s+/g, ' ').trim().toLowerCase(); }
 
 // ---------------------------------------------------------------- helpers
 
@@ -1473,27 +1335,38 @@ function dayState_(date) {
   }
 }
 
+/** One class day as {m: marks, f: flags}, the way getDay describes them. */
 function readDay_(date) {
-  var sheet = SpreadsheetApp.getActive().getSheetByName(tabName_(date));
-  var out = {};
-  if (!sheet || sheet.getLastRow() < 2) return out;
-  var rows = sheet.getRange(2, 1, sheet.getLastRow() - 1, DAY_HEADER.length).getValues();
-  rows.forEach(function (r) {
-    var section = normSection_(r[0]);
-    var name = String(r[3]).trim();
-    if (!section || !name) return;
-    out[section + '|' + name] = [
-      gradeValue_(r[4]),
-      String(r[5]),
-      r[6] instanceof Date ? r[6].getTime() : 0,
-      tableValue_(r[1]),
-      String(r[2]).trim(),
-      isLate_(r[7]),
-      timeValue_(r[8]),
-      lateMinutes_(r[9])
-    ];
-  });
+  var ss = SpreadsheetApp.getActive();
+  var out = { m: {}, f: {} };
+  var sheet = ss.getSheetByName(tabName_(date));
+  if (sheet && sheet.getLastRow() >= 2) {
+    sheet.getRange(2, 1, sheet.getLastRow() - 1, DAY_HEADER.length).getValues().forEach(function (r) {
+      var section = normSection_(r[0]);
+      var name = String(r[3]).trim();
+      if (!section || !name) return;
+      out.m[section + '|' + name] = markEntry_(r, tableValue_(r[1]), String(r[2]).trim());
+    });
+  }
+  var flags = ss.getSheetByName(FLAGS_TAB);
+  if (flags) {
+    var label = tabName_(date);
+    flagRows_(flags).forEach(function (f) {
+      if (f.day !== label) return;
+      if (f.isGroup) out.f[groupKey_(f.section, f.table, f.group)] = [f.flag, f.note, f.by, f.when, f.table, f.group, f.student];
+      else if (f.student) out.f['s|' + f.section + '|' + f.student] = [f.flag, f.note, f.by, f.when, f.table, f.group];
+    });
+  }
   return out;
+}
+
+/** A day-tab row as the app's entry for that student (see getDay). */
+function markEntry_(r, table, group) {
+  return [
+    attendanceValue_(r[4]), String(r[5] || ''), timeValue_(r[6]), table, group,
+    isMark_(r[7], LATE_MARK), timeValue_(r[8]), minuteStep_(r[9]),
+    isMark_(r[10], LEFT_MARK), timeValue_(r[11]), minuteStep_(r[12])
+  ];
 }
 
 /** The tab for one class day, created from the roster the first time it's needed. */
@@ -1504,8 +1377,9 @@ function dayTab_(ss, date) {
 
   var roster = rosterData_();
   var rows = [];
+  var blank = DAY_HEADER.slice(4).map(function () { return ''; });
   sectionIds_().forEach(function (s) {
-    roster[s].forEach(function (r) { rows.push([s, r[1], r[2], safeText_(r[0]), '', '', '', '', '', '']); });
+    roster[s].forEach(function (r) { rows.push([s, r[1], r[2], safeText_(r[0])].concat(blank)); });
   });
 
   sheet = ss.insertSheet(name, 0);
@@ -1513,29 +1387,29 @@ function dayTab_(ss, date) {
     .setFontWeight('bold').setBackground('#e8edf2');
   if (rows.length) sheet.getRange(2, 1, rows.length, DAY_HEADER.length).setValues(rows);
   sheet.setFrozenRows(1);
-  sheet.setColumnWidth(1, 80);
-  sheet.setColumnWidth(2, 55);
-  sheet.setColumnWidth(3, 55);
-  sheet.setColumnWidth(4, 220);
-  sheet.setColumnWidth(5, 70);
-  sheet.setColumnWidth(6, 200);
-  sheet.setColumnWidth(7, 130);
-  sheet.setColumnWidth(8, 55);
-  sheet.setColumnWidth(9, 130);
-  sheet.setColumnWidth(10, 95);
+  [80, 55, 55, 220, 85, 200, 130, 55, 130, 95, 80, 130, 100].forEach(function (w, i) { sheet.setColumnWidth(i + 1, w); });
 
   var body = sheet.getMaxRows() - 1;
   sheet.getRange(2, 5, body, 1).setDataValidation(
     SpreadsheetApp.newDataValidation()
-      .requireNumberBetween(0, COURSE.maxGrade)
-      .setAllowInvalid(false)
-      .setHelpText('Grades are numbers from 0 to ' + COURSE.maxGrade + '.')
+      .requireValueInList([HERE, ABSENT], true)
+      .setAllowInvalid(true)
+      .setHelpText('Here or Absent. A blank means nobody has marked this student yet.')
       .build());
   sheet.getRange(2, 7, body, 1).setNumberFormat('ddd h:mm am/pm');
   sheet.getRange(2, 9, body, 1).setNumberFormat('ddd h:mm am/pm');
-  // Late flags are amber; students still missing a grade are highlighted yellow.
+  sheet.getRange(2, 12, body, 1).setNumberFormat('ddd h:mm am/pm');
+  sheet.getRange(2, 10, body, 1).setNumberFormat('@');
+  sheet.getRange(2, 13, body, 1).setNumberFormat('@');
+  // Late and Left early are amber and lilac; absent students are gray; students nobody has marked yet are yellow.
   sheet.setConditionalFormatRules([
-    lateRule_(sheet),
+    timedRule_(sheet, TIMED.late),
+    timedRule_(sheet, TIMED.left),
+    SpreadsheetApp.newConditionalFormatRule()
+      .whenFormulaSatisfied('=$E2="' + ABSENT + '"')
+      .setFontColor('#8a8f96')
+      .setRanges([sheet.getRange(2, 1, body, DAY_HEADER.length)])
+      .build(),
     SpreadsheetApp.newConditionalFormatRule()
       .whenFormulaSatisfied('=AND($D2<>"",$E2="")')
       .setBackground('#fff3c4')
@@ -1554,6 +1428,7 @@ function logTab_(ss) {
     .setFontWeight('bold').setBackground('#e8edf2');
   sheet.setFrozenRows(1);
   sheet.getRange('A:A').setNumberFormat('ddd m/d h:mm:ss am/pm');
+  sheet.getRange('B:B').setNumberFormat('@');
   return sheet;
 }
 
@@ -1568,47 +1443,60 @@ function checkDate_(date) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(String(date))) throw new Error('Bad date: ' + date);
 }
 
-function parseGrade_(g) {
-  if (g === null || g === undefined || String(g).trim() === '') return '';
-  var n = Number(g);
-  if (!isFinite(n) || n < 0 || n > COURSE.maxGrade) {
-    throw new Error('Grades must be numbers from 0 to ' + COURSE.maxGrade + '.');
-  }
-  return Math.round(n * 100) / 100;
-}
-
-function gradeValue_(v) {
-  if (v === null || v === undefined || v === '') return '';
-  return typeof v === 'number' ? v : String(v).trim();
-}
-
-function isLate_(v) {
-  return v === true || /^late$/i.test(String(v === null || v === undefined ? '' : v).trim());
+/** What the app may save: Here, Absent, or '' (not marked). */
+function parseAttendance_(v) {
+  var s = String(v === null || v === undefined ? '' : v).trim();
+  if (s === '' || s === HERE || s === ABSENT) return s;
+  throw new Error('Attendance is Here, Absent, or blank.');
 }
 
 /**
- * How late, as one of lateChoices_(), or '' if not recorded. Reads 15, "15", "11–15", "15 min" and "26+".
- * Anything with a + is the last step, so a "25+" from before the 1–5 step (Oct 23) keeps its max of 4.
+ * An Attendance cell as the app shows it: 'Here', 'Absent', '' (not marked), or other text someone typed in the
+ * sheet (kept as is; it counts as marked). A number is a grade from a tab made before this was an attendance app:
+ * 0 meant absent, anything else means they were there.
  */
-function lateMinutes_(v) {
-  var s = String(v === null || v === undefined ? '' : v);
-  if (s.indexOf('+') >= 0) return lateChoices_()[lateChoices_().length - 1];
-  var n = parseInt(s.replace(/^.*[-–—]/, ''), 10);
-  return lateChoices_().indexOf(n) >= 0 ? n : '';
+function attendanceValue_(v) {
+  if (v === null || v === undefined || v === '') return '';
+  if (typeof v === 'number') return v === 0 ? ABSENT : HERE;
+  var s = String(v).trim();
+  if (/^(here|present|p)$/i.test(s)) return HERE;
+  if (/^(absent|a)$/i.test(s)) return ABSENT;
+  if (/^\d+(\.\d+)?$/.test(s)) return Number(s) === 0 ? ABSENT : HERE;
+  return s;
 }
 
-/** What the Minutes late column shows: "1–5", "6–10", … "21–25" or "26+". */
+function isMark_(v, mark) {
+  return v === true || String(v === null || v === undefined ? '' : v).trim().toLowerCase() === mark.toLowerCase();
+}
+
+/**
+ * How many minutes, as one of minuteSteps_(), or '' if not recorded. Reads 15, "15", "11–15", "15 min" and "26+".
+ * Anything with a + is the last step.
+ */
+function minuteStep_(v) {
+  var s = String(v === null || v === undefined ? '' : v);
+  if (s.indexOf('+') >= 0) return minuteSteps_()[minuteSteps_().length - 1];
+  var n = parseInt(s.replace(/^.*[-–—]/, ''), 10);
+  return minuteSteps_().indexOf(n) >= 0 ? n : '';
+}
+
+/** What the Minutes late / Minutes early columns show: "1–5", "6–10", … "21–25" or "26+". */
 function minutesCell_(minutes) {
-  var i = lateChoices_().indexOf(minutes);
+  var i = minuteSteps_().indexOf(minutes);
   if (i < 0) return '';
-  if (i === lateChoices_().length - 1) return minutes + '+';
-  var from = i ? lateChoices_()[i - 1] + 1 : 1;
+  if (i === minuteSteps_().length - 1) return minutes + '+';
+  var from = i ? minuteSteps_()[i - 1] + 1 : 1;
   return from === minutes ? String(minutes) : from + '–' + minutes;
 }
 
-/** For the Change log: "not late", "late", or "late 11–15 min". */
-function lateText_(late, minutes) {
-  return !late ? 'not late' : minutes === '' ? 'late' : 'late ' + minutesCell_(minutes) + ' min';
+/** For the Change log: "not late", "late", "late 11–15 min", "left early 6–10 min", ... */
+function timedText_(kind, on, minutes) {
+  return !on ? kind.off : minutes === '' ? kind.on : kind.on + ' ' + minutesCell_(minutes) + ' min';
+}
+
+/** A Late or Left early flag as one string, the same way the app writes it: '' (off), 'L' (on, no minutes) or 'L15'. */
+function timedKey_(on, minutes) {
+  return on ? 'L' + (minutes === '' || minutes === null || minutes === undefined ? '' : minutes) : '';
 }
 
 function timeValue_(v) {
@@ -1641,37 +1529,35 @@ function findRow_(sheet, section, student, p) {
   var table = tableValue_(p.table);
   var group = String(p.group || '').trim().slice(0, 2).toUpperCase();
   sheet.getRange(last + 1, 1, 1, 4).setValues([[section, table, group, safeText_(student)]]);
-  return { row: last + 1, table: table, group: group, values: [section, table, group, student, '', '', '', '', '', ''] };
+  return { row: last + 1, table: table, group: group,
+           values: [section, table, group, student].concat(DAY_HEADER.slice(4).map(function () { return ''; })) };
 }
 
 function logChange_(ss, when, date, section, student, before, after, who) {
-  logTab_(ss).appendRow([when, tabName_(date), section, safeText_(student), before, after, safeText_(who)]);
+  var sheet = logTab_(ss);
+  var row = sheet.getLastRow() + 1;
+  sheet.getRange(row, 2).setNumberFormat('@');    // keep "Fri 9/11" as text, not a date
+  sheet.getRange(row, 1, 1, LOG_HEADER.length).setValues([[when, tabName_(date), section, safeText_(student),
+    safeText_(before), safeText_(after), safeText_(who)]]);
 }
 
 /**
- * True when a save would land on a grade it didn't know about: the cell holds something other than what the
- * app expected (p.was) and other than the grade being saved, and someone else put it there. A page from before
- * Nov 13 sends no list; it may fill an empty box or change its own TA's grade, but not someone else's.
+ * True when a save would land on a mark it didn't know about: the cell holds something other than what the
+ * app expected (p.was) and other than what's being saved, and someone else put it there. A request with no
+ * list may fill an empty cell or change its own TA's mark, but not someone else's.
  */
-function beatenTo_(current, grade, was, lastBy, who) {
-  if (sameGrade_(current, grade)) return false;
+function beatenTo_(current, value, was, lastBy, who) {
+  if (sameMark_(current, value)) return false;
   var expected = Array.isArray(was) ? was.slice(0, 20) : [''];
   for (var i = 0; i < expected.length; i++) {
-    if (sameGrade_(current, gradeValue_(expected[i]))) return false;
+    if (sameMark_(current, attendanceValue_(expected[i]))) return false;
   }
   return !lastBy || normEmail_(lastBy) !== normEmail_(who);
 }
 
-function sameGrade_(a, b) {
-  a = a === null || a === undefined ? '' : String(a).trim();
-  b = b === null || b === undefined ? '' : String(b).trim();
-  if (a === '' || b === '') return a === b;
-  return Number(a) === Number(b);
-}
-
-/** A late flag as one string, the same way the app writes it: '' (not late), 'L' (late, no minutes) or 'L15'. */
-function lateKey_(late, minutes) {
-  return late ? 'L' + (minutes === '' || minutes === null || minutes === undefined ? '' : minutes) : '';
+function sameMark_(a, b) {
+  return String(a === null || a === undefined ? '' : a).trim().toLowerCase() ===
+    String(b === null || b === undefined ? '' : b).trim().toLowerCase();
 }
 
 /** A save that arrived after someone else's change and so wasn't written: kept on its own tab, for checking. */
@@ -1683,15 +1569,17 @@ function logConflict_(ss, when, date, section, student, kept, keptBy, refused, f
       .setFontWeight('bold').setBackground('#e8edf2');
     sheet.setFrozenRows(1);
     sheet.getRange('A:A').setNumberFormat('ddd m/d h:mm:ss am/pm');
+    sheet.getRange('B:B').setNumberFormat('@');
     sheet.setColumnWidth(4, 200);
     sheet.setColumnWidth(6, 200);
     sheet.setColumnWidth(8, 200);
   }
-  sheet.appendRow([when, tabName_(date), section, safeText_(student), kept, safeText_(keptBy), refused,
-                   safeText_(from)]);
+  var row = sheet.getLastRow() + 1;
+  sheet.getRange(row, 1, 1, CONFLICT_HEADER.length).setValues([[when, tabName_(date), section, safeText_(student),
+    safeText_(kept), safeText_(keptBy), safeText_(refused), safeText_(from)]]);
 }
 
-/** A TA's name from the TA access tab's Who column, for "Lee entered 0 first"; else the start of the email. */
+/** A TA's name from the TA access tab's Who column, for "Lee marked Absent first"; else the start of the email. */
 function taName_(email) {
   var e = normEmail_(email);
   if (!e) return '';
@@ -1705,42 +1593,45 @@ function taName_(email) {
   return e.indexOf('@') > 0 ? e.slice(0, e.indexOf('@')) : String(email).trim();
 }
 
-/** Keeps the cached day current so every open copy of the app sees a change on its next poll. */
-function updateDayCache_(date, key, entry) {
+/**
+ * Keeps the cached day current so every open copy of the app sees a change on its next poll.
+ * part is 'm' (marks) or 'f' (flags); a null entry removes the key.
+ */
+function updateDayCache_(date, part, key, entry) {
   var cache = CacheService.getScriptCache();
   var keys = cacheKeys_(date);
   var cached = cache.get(keys[1]);
   if (cached) {
     var day = JSON.parse(cached);
-    day[key] = entry;
+    day[part] = day[part] || {};
+    if (entry) day[part][key] = entry;
+    else delete day[part][key];
     cache.putAll(pair_(keys, { v: newVersion_(), d: JSON.stringify(day) }), DAY_CACHE_SECONDS);
   } else {
     cache.removeAll(keys);
   }
 }
 
-/** Day tabs made before late flags (or minutes late) existed get those columns the first time someone is flagged. */
-function ensureLateColumns_(sheet) {
-  if (!String(sheet.getRange(1, 8).getValue()).trim()) {
-    sheet.getRange(1, 8, 1, 2).setValues([DAY_HEADER.slice(7, 9)]).setFontWeight('bold').setBackground('#e8edf2');
-    sheet.setColumnWidth(8, 55);
-    sheet.setColumnWidth(9, 130);
-    sheet.getRange(2, 9, sheet.getMaxRows() - 1, 1).setNumberFormat('ddd h:mm am/pm');
-    var rules = sheet.getConditionalFormatRules();
-    rules.unshift(lateRule_(sheet));
-    sheet.setConditionalFormatRules(rules);
-  }
-  if (!String(sheet.getRange(1, 10).getValue()).trim()) {
-    sheet.getRange(1, 10).setValue(DAY_HEADER[9]).setFontWeight('bold').setBackground('#e8edf2');
-    sheet.setColumnWidth(10, 95);
-  }
+/** A day tab made with fewer columns (before Left early existed) gets the missing headings the first time it's needed. */
+function ensureColumns_(sheet) {
+  var have = sheet.getRange(1, 1, 1, DAY_HEADER.length).getValues()[0];
+  if (String(have[DAY_HEADER.length - 1]).trim()) return;
+  sheet.getRange(1, 1, 1, DAY_HEADER.length).setValues([have.map(function (h, i) {
+    return String(h).trim() || DAY_HEADER[i];
+  })]).setFontWeight('bold').setBackground('#e8edf2');
+  var body = sheet.getMaxRows() - 1;
+  [9, 12].forEach(function (c) { sheet.getRange(2, c, body, 1).setNumberFormat('ddd h:mm am/pm'); });
+  var rules = sheet.getConditionalFormatRules();
+  if (!String(have[7]).trim()) rules.unshift(timedRule_(sheet, TIMED.late));
+  rules.unshift(timedRule_(sheet, TIMED.left));
+  sheet.setConditionalFormatRules(rules);
 }
 
-function lateRule_(sheet) {
+function timedRule_(sheet, kind) {
   return SpreadsheetApp.newConditionalFormatRule()
-    .whenTextEqualTo(LATE_MARK)
-    .setBackground('#ffd8a8')
-    .setRanges([sheet.getRange(2, 8, sheet.getMaxRows() - 1, 1)])
+    .whenTextEqualTo(kind.mark)
+    .setBackground(kind === TIMED.late ? '#ffd8a8' : '#e3d4f5')
+    .setRanges([sheet.getRange(2, kind.col, sheet.getMaxRows() - 1, 1)])
     .build();
 }
 
@@ -1801,7 +1692,7 @@ function currentEmail_() {
  * the data by calling the server directly either.
  *
  * It fails closed. An empty tab locks everyone out except the owner,
- * which is the safe direction to fail on student grades.
+ * which is the safe direction to fail on student records.
  * ------------------------------------------------------------------ */
 
 /** Throws unless the person calling is on the TA access tab. Every entry point starts here. */
@@ -1859,7 +1750,7 @@ function accessTab_(ss) {
   sheet.getRange(1, 1, 1, ACCESS_HEADER.length).setValues([ACCESS_HEADER])
     .setFontWeight('bold').setBackground('#e8edf2');
   sheet.setFrozenRows(1);
-  sheet.getRange(1, 1).setNote('One UW email per row: these are the only people who can open the grading app. ' +
+  sheet.getRange(1, 1).setNote('One UW email per row: these are the only people who can open the attendance app. ' +
     'Everyone else gets a "this app is for ' + COURSE.name + ' TAs" page, even with the link and a wisc.edu account. ' +
     'Add or remove a row and it takes effect within a minute. ' +
     'Use the address the TA signs in to Google with, normally NetID@wisc.edu.');
@@ -1928,12 +1819,12 @@ function denyPage_(email) {
     '<li><b>Wrong account?</b> Open this link again in a private window and sign in as NetID@wisc.edu, ' +
     'or switch accounts from the Google account picker.</li>' +
     '<li><b>Already on your UW account?</b> Ask the instructor to add you to the ' +
-    '<b>TA access</b> tab of the grades spreadsheet. It takes about ten seconds.</li>' +
+    '<b>TA access</b> tab of the attendance spreadsheet. It takes about ten seconds.</li>' +
     '</ul>' +
     '<p class="q">No student information is on this page.</p>' +
     '</main>';
   return HtmlService.createHtmlOutput(html)
-    .setTitle(COURSE.name + ' Grades')
+    .setTitle(COURSE.name + ' Attendance')
     .addMetaTag('viewport', 'width=device-width, initial-scale=1');
 }
 

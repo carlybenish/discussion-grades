@@ -4,7 +4,7 @@
 <base target="_top">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title><?= courseName ?> Grades</title>
+<title><?= courseName ?> Attendance</title>
 <style>
   :root {
     --bg: #f4f5f7;
@@ -23,6 +23,8 @@
     --err-soft: #fbe8e6;
     --warn: #8a5a00;
     --warn-soft: #fff3cf;
+    --left: #6a46a8;
+    --left-soft: #efe7fb;
     --flash: #fff0b0;
     --radius: 12px;
   }
@@ -44,6 +46,8 @@
       --err-soft: #3a1d1b;
       --warn: #e7c06a;
       --warn-soft: #362c12;
+      --left: #c4a8f2;
+      --left-soft: #2a2140;
       --flash: #4a4114;
     }
   }
@@ -243,7 +247,8 @@
     display: flex;
     align-items: center;
     gap: 10px;
-    padding: 6px 12px 6px 14px;
+    min-height: 40px;
+    padding: 5px 12px 5px 14px;
     border-top: 1px solid var(--line);
     background: var(--bg);
     color: var(--muted);
@@ -252,35 +257,31 @@
     letter-spacing: .05em;
     text-transform: uppercase;
   }
-  .fill {
+  /* A group's tools: its flag (if any), the flag button, and All here. */
+  .gtools {
     display: flex;
     align-items: center;
-    gap: 7px;
+    gap: 6px;
     margin-left: auto;
-    color: var(--faint);
-    font-size: 12px;
-    font-weight: 500;
     letter-spacing: 0;
     text-transform: none;
   }
-  .table h2 .fill { margin-left: 4px; }
-  .fill-in {
-    width: 50px;
-    height: 30px;
-    border: 1.5px dashed var(--line-strong);
-    border-radius: 7px;
-    background: transparent;
-    text-align: center;
-    font-size: 16px;
-    font-weight: 650;
+  .table h2 .gtools { margin-left: 4px; }
+  .gpanel {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    padding: 8px 12px 10px 14px;
+    border-top: 1px solid var(--line);
+    background: var(--bg);
   }
-  .fill-in:focus { outline: none; border-style: solid; border-color: var(--accent); }
 
   .row {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 8px 6px;    /* narrow across, so names keep room beside the Absent and Late buttons */
+    gap: 8px 6px;    /* narrow across, so names keep room beside the buttons */
     min-height: 52px;
     padding: 6px 10px 6px 14px;
     border-top: 1px solid var(--line);
@@ -288,8 +289,8 @@
   }
   .who { flex: 1; min-width: 0; }
   .name { overflow-wrap: anywhere; }
-  /* A 0 almost always means absent: strike the name so a past day shows who wasn't there at a glance. */
-  .row.is-zero .name { text-decoration: line-through; color: var(--muted); }
+  /* Absent: strike the name so a past day shows who wasn't there at a glance. */
+  .row.is-absent .name { text-decoration: line-through; color: var(--muted); }
   /* A save another TA beat: tinted until this TA changes that student again (the note says why). */
   .row.conflict { background: var(--warn-soft); }
   .tag {
@@ -302,33 +303,45 @@
     font-weight: 650;
     white-space: nowrap;
   }
+  .tag-left { background: var(--left-soft); color: var(--left); }
+  .tag-flag { background: var(--err-soft); color: var(--err); }
+  .gtools .tag { margin-left: 0; }
   .msg { display: block; color: var(--err); font-size: 12.5px; font-weight: 600; }
   .msg.note { color: var(--warn); }
   .msg:empty { display: none; }
-  .mark { flex: none; width: 18px; text-align: center; font-size: 14px; font-weight: 700; }
-  .late-btn, .absent-btn {
+  .mark { flex: none; width: 16px; text-align: center; font-size: 14px; font-weight: 700; }
+  .pill {
     flex: none;
-    height: 28px;
-    padding: 0 7px;
+    height: 30px;
+    padding: 0 8px;
     border: 1.5px solid var(--line-strong);
-    border-radius: 14px;
+    border-radius: 15px;
     background: transparent;
-    color: var(--faint);
-    font-size: 12px;
+    color: var(--muted);
+    font-size: 12.5px;
     font-weight: 650;
+    white-space: nowrap;
   }
-  .late-btn[aria-pressed="true"] { border-color: var(--warn); background: var(--warn-soft); color: var(--warn); }
-  /* Absent saves a 0, so it shows pressed for any 0, however it was entered. */
+  .here-btn[aria-pressed="true"] { border-color: var(--ok); background: var(--ok); color: var(--ok-ink); }
   .absent-btn[aria-pressed="true"] { border-color: var(--muted); background: var(--line); color: var(--ink); }
+  .late-btn[aria-pressed="true"] { border-color: var(--warn); background: var(--warn-soft); color: var(--warn); }
+  .left-btn[aria-pressed="true"] { border-color: var(--left); background: var(--left-soft); color: var(--left); }
+  .flag-opt[aria-pressed="true"] { border-color: var(--err); background: var(--err-soft); color: var(--err); }
+  .more-btn, .gmore-btn { width: 32px; padding: 0; font-size: 15px; line-height: 1; }
+  .more-btn[aria-expanded="true"], .gmore-btn[aria-expanded="true"] { border-color: var(--accent); color: var(--accent); }
+  /* Something's set in the panel (left early, a flag): the button says so even when it's closed. */
+  .more-btn.has, .gmore-btn.has { border-color: var(--err); color: var(--err); }
+  .allhere-btn { border-color: var(--ok); color: var(--ok); }
+  .allhere-btn:disabled { border-color: var(--line-strong); color: var(--faint); }
   .row.is-late { box-shadow: inset 3px 0 0 var(--warn); }
-  /* Late fills in the max, so an empty late box is one someone cleared: it looks empty too, "max 9" only while on it. */
-  .row.is-late .grade:focus::placeholder { color: var(--warn); font-size: 15px; font-weight: 650; opacity: .7; }
-  /* How late: opens under a late student's name and sets the most they can get. The six ranges get a line of their
-     own, shared evenly, so "11–15" still fits on a 375-wide iPhone. */
-  .late-pick { flex: 1 0 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin: -2px 0 2px; }
-  .late-pick-label { color: var(--warn); font-size: 12px; font-weight: 650; white-space: nowrap; }
-  .late-mins { flex: 1 0 100%; display: flex; gap: 4px; }
-  .late-min {
+  .row.is-left:not(.is-late) { box-shadow: inset 3px 0 0 var(--left); }
+  .row.is-late.is-left { box-shadow: inset 3px 0 0 var(--warn), inset 6px 0 0 var(--left); }
+  /* How late, or how early: six ranges on a line of their own, shared evenly, so "11–15" fits a 375-wide iPhone. */
+  .pick { flex: 1 0 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin: -2px 0 2px; }
+  .pick-label { color: var(--warn); font-size: 12px; font-weight: 650; white-space: nowrap; }
+  .pick[data-pick="left"] .pick-label { color: var(--left); }
+  .mins { flex: 1 0 100%; display: flex; gap: 4px; }
+  .min {
     flex: 1 1 0;
     min-width: 0;
     height: 30px;
@@ -341,9 +354,26 @@
     font-weight: 650;
     font-variant-numeric: tabular-nums;
   }
-  .late-min[aria-pressed="true"] { border-color: var(--warn); background: var(--warn); color: var(--surface); }
-  .late-max { margin-left: auto; color: var(--warn); font-size: 13px; font-weight: 650; white-space: nowrap; }
+  .pick[data-pick="late"] .min[aria-pressed="true"] { border-color: var(--warn); background: var(--warn); color: var(--surface); }
+  .pick[data-pick="left"] .min[aria-pressed="true"] { border-color: var(--left); background: var(--left); color: var(--surface); }
+  .panel { flex: 1 0 100%; display: flex; flex-direction: column; gap: 7px; padding: 2px 0 4px; }
+  .panel .pick { margin: 0; }
+  .panel-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+  .panel-label { color: var(--muted); font-size: 12px; font-weight: 650; letter-spacing: 0; text-transform: none; }
+  .note {
+    flex: 1 1 100%;
+    width: 100%;
+    min-width: 0;
+    height: 38px;
+    padding: 0 10px;
+    border: 1px solid var(--line-strong);
+    border-radius: 8px;
+    background: var(--surface);
+    font-size: 16px;
+  }
   .late-count { color: var(--warn); }
+  .left-count { color: var(--left); }
+  .flag-count { color: var(--err); }
   .table-ta { color: var(--muted); font-weight: 500; }
   .ta-line { display: flex; flex-wrap: wrap; gap: 6px; margin: -2px 0 12px; }
   .ta-chip {
@@ -360,30 +390,11 @@
   .row[data-s="saved"] .mark::before { content: "✓"; color: var(--ok); }
   .row[data-s="saving"] .mark::before { content: "●"; color: var(--accent); font-size: 9px; animation: pulse 1s ease-in-out infinite; }
   .row[data-s="error"] .mark::before { content: "!"; color: var(--err); }
-  .grade {
-    flex: none;
-    width: 66px;
-    height: 42px;
-    border: 1.5px solid var(--line-strong);
-    border-radius: 9px;
-    background: var(--surface);
-    text-align: center;
-    font-size: 19px;
-    font-weight: 650;
-    font-variant-numeric: tabular-nums;
-  }
-  .grade:focus, .tools input:focus, .whoami input:focus, .add-form input:focus {
+  .tools input:focus, .whoami input:focus, .add-form input:focus, .note:focus {
     outline: none;
     border-color: var(--accent);
     box-shadow: 0 0 0 3px var(--accent-soft);
   }
-  .grade:disabled { opacity: .45; }
-  /* An empty box looks empty. The faint 10 shows only in the box you're on, where Enter gives it. */
-  .grade::placeholder { color: transparent; }
-  .grade:focus::placeholder { color: var(--faint); font-weight: 450; opacity: .7; }
-  .row[data-s="error"] .grade { border-color: var(--err); }
-  .row.invalid .grade { border-color: var(--err); background: var(--err-soft); }
-  .row.invalid .mark::before { content: none; }
   .row.flash { animation: flash 1.8s ease-out; }
 
   .empty { padding: 28px 8px; color: var(--muted); text-align: center; }
@@ -455,7 +466,7 @@
 <body>
 <header class="top" id="top">
   <div class="bar">
-    <div class="brand"><?= courseName ?> <span>Discussion grades</span></div>
+    <div class="brand"><?= courseName ?> <span>Discussion attendance</span></div>
     <div class="day">
       <button class="icon-btn" id="prev" aria-label="Previous class day">‹</button>
       <select id="date" aria-label="Class day"></select>
@@ -487,14 +498,18 @@
   const LAST_DAY = ymd(COURSE.lastDay);
   const CLASS_DAYS = COURSE.classDays.map(d => ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].indexOf(d));
   const POLL_MS = 5000;
-  const MAX_GRADE = COURSE.maxGrade;
-  const DEFAULT_GRADE = COURSE.defaultGrade;  // a tapped empty box fills in this grade; Enter on an empty box gives it too
-  // How late a student was -> the most they can get: [up to this many minutes, max grade], so 1–5 min -> 9, 6–10 -> 8.
-  // The last one means that late or later. Code.gs's LATE_MINUTES must match.
-  const LATE_STEPS = COURSE.lateSteps;
+  const HERE = 'Here', ABSENT = 'Absent';
+  // How late a student came, or how early they left, in minutes: up to 5, 6–10, … 21–25, and the last means that
+  // many or more. From minuteSteps in Settings.gs.
+  const MINUTE_STEPS = COURSE.minuteSteps;
+  // The flags, as [what the spreadsheet says, what the button says]. Code.gs's STUDENT_FLAGS and GROUP_FLAGS must match.
+  const STUDENT_FLAGS = [['Not participating', 'Not participating'], ['Other', 'Other']];
+  const GROUP_FLAGS = [['Group arguing', 'Group arguing'], ['Other (group)', 'Other']];
+  const NOTE_MAX = 300;
   const SLOW_SAVE_MS = 15000;   // a change still unsaved after this long gets the red banner
   const STUCK_SAVE_MS = 30000;  // a save with no answer at all after this long is sent again
   const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  const KINDS = ['att', 'late', 'left', 'flag'];
 
   const store = {
     get(k) { try { return localStorage.getItem(COURSE.storageKey + '.' + k); } catch (e) { return null; } },
@@ -509,13 +524,19 @@
     dates: sessionDates(),
     date: null,
     view: store.get('view') || '',
-    grades: {},            // "DIS301|Name" -> [grade, enteredBy, updatedMs, table, group, late, lateChangedMs, minutesLate]
+    // "DIS301|Name" -> [attendance, enteredBy, updatedMs, table, group, late, lateChangedMs, minutesLate,
+    //                   leftEarly, leftChangedMs, minutesEarly]
+    marks: {},
+    // "s|DIS301|Name" -> [flag, note, by, whenMs, table, group]; "g|DIS301|4|A" -> [..., students]
+    flags: {},
     tas: {},               // "Wed|DIS301" -> {blocks: [[firstTable, lastTable, ta]], lead, support}
     v: null,
     loadedDate: null,
-    pending: loadPending(),// "date|DIS301|Name" -> {date, section, student, grade, table, group, state, error}
-    lateFilled: {},        // "date|DIS301|Name" -> the grade Late filled in, while nobody has changed it
-    conflicts: {},         // "date|DIS301|Name" (+ "|late") -> a save the server refused because another TA got there first
+    pending: loadPending(),// "date|key|kind" -> a change not saved yet (see queue())
+    attFilled: {},         // "date|DIS301|Name" -> what attendance was before Late or Left early marked them Here
+    conflicts: {},         // pending key -> a save the server refused because another TA got there first
+    savedAt: {},           // flag key -> {t} of this device's last answered flag save, so a slow poll can't undo it
+    open: new Set(),       // rows and groups whose ⋯ / ⚑ panel is open
     added: {},             // "date|DIS301" -> [{name, table}] walk-ins not yet saved
     q: '',
     onlyMissing: false,
@@ -600,7 +621,7 @@
   }
 
   function norm(s) {
-    return String(s).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+    return String(s).normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().trim();
   }
 
   function normTable(v) {
@@ -610,37 +631,44 @@
     return isFinite(n) ? n : s;
   }
 
-  /** '' for blank, a number from 0 to max (10 unless the student was late), or null if it isn't a valid grade. */
-  function parseGrade(raw, max = MAX_GRADE) {
-    const s = String(raw).trim();
-    if (s === '') return '';
-    if (!/^(\d{1,2}(\.\d{0,2})?|\.\d{1,2})$/.test(s)) return null;
-    const n = Number(s);
-    return n >= 0 && n <= max ? n : null;
+  function cleanNote(s) { return String(s || '').replace(/\s+/g, ' ').trim().slice(0, NOTE_MAX); }
+
+  /** "DIS301|Lee, Ann" -> {section: 'DIS301', student: 'Lee, Ann'} */
+  function splitKey(key) {
+    const i = key.indexOf('|');
+    return { section: key.slice(0, i), student: key.slice(i + 1) };
   }
 
-  function fmt(g) { return g === '' || g === null || g === undefined ? '' : String(g); }
+  /** "g|DIS301|4|A" -> {section, table, group} */
+  function splitGroupKey(gkey) {
+    const [, section, table, group] = gkey.split('|');
+    return { section, table: normTable(table), group: group || '' };
+  }
 
-  function same(a, b) {
-    const fa = fmt(a), fb = fmt(b);
-    return fa === fb || (fa !== '' && fb !== '' && Number(fa) === Number(fb));
+  function groupKey(sec, table, group) { return 'g|' + sec + '|' + table + '|' + (group || ''); }
+
+  /** "Group 4A", or "Table 4" for a table without group letters (the same words as Code.gs's groupName_). */
+  function groupName(table, group) { return group ? 'Group ' + table + group : 'Table ' + table; }
+
+  function flagLabel(flag) {
+    const hit = STUDENT_FLAGS.concat(GROUP_FLAGS).find(([v]) => v === flag);
+    return hit ? hit[1] : flag;
   }
 
   /** "DIS301" -> "301" for the tabs and headings; a name without a number stays as it is. */
   function shortName(sec) { const m = /^[A-Za-z]+\s*(\d+)$/.exec(sec); return m ? m[1] : sec; }
 
-  function pct(t) { return t.total ? Math.round(100 * t.graded / t.total) : 0; }
+  function pct(t) { return t.total ? Math.round(100 * t.marked / t.total) : 0; }
 
-  // ------------------------------------------------------------ grade state
+  // ------------------------------------------------------------ state
 
   function loadPending() {
     const out = {};
     try {
-      const raw = JSON.parse(store.get('pending') || '{}');
+      const raw = JSON.parse(store.get('marks.pending') || '{}');
       for (const [k, p] of Object.entries(raw)) {
-        // Kept from before Nov 13, with no record of what the box showed: it may fill an empty box, nothing more.
-        const was = Array.isArray(p.was) ? p.was : [''];
-        out[k] = Object.assign({}, p, { was, state: 'queued', since: Date.now() });
+        if (KINDS.indexOf(p.kind) < 0) continue;
+        out[k] = Object.assign({}, p, { was: Array.isArray(p.was) ? p.was : [''], state: 'queued', since: Date.now() });
       }
     } catch (e) {}
     return out;
@@ -649,79 +677,69 @@
   function savePending() {
     const slim = {};
     for (const [k, p] of Object.entries(S.pending)) {
-      slim[k] = { date: p.date, section: p.section, student: p.student, grade: p.grade, table: p.table, group: p.group,
-                  kind: p.kind, late: p.late, minutes: p.minutes, was: p.was };
+      slim[k] = { kind: p.kind, date: p.date, key: p.key, section: p.section, student: p.student, table: p.table,
+                  group: p.group, att: p.att, on: p.on, minutes: p.minutes, flag: p.flag, note: p.note, was: p.was };
     }
-    store.set('pending', JSON.stringify(slim));
+    store.set('marks.pending', JSON.stringify(slim));
   }
 
-  /** A late flag as one string, the same way Code.gs's lateKey_ writes it: '' (not late), 'L' or 'L15'. */
-  function lateKey(late, minutes) {
-    return late ? 'L' + (minutes === '' || minutes === null || minutes === undefined ? '' : minutes) : '';
+  /** A Late or Left early flag as one string, the same way Code.gs's timedKey_ writes it: '' (off), 'L' or 'L15'. */
+  function timedKey(on, minutes) {
+    return on ? 'L' + (minutes === '' || minutes === null || minutes === undefined ? '' : minutes) : '';
+  }
+
+  /** What a pending change compares as: the mark, the Late key, or the flag. */
+  function token(p) {
+    return p.kind === 'att' ? p.att : p.kind === 'flag' ? p.flag : timedKey(p.on, p.minutes);
   }
 
   /**
-   * What the spreadsheet may hold for a student right now, as far as this device knows: what the box showed
-   * before this change, plus this device's own saves for them that are still on the way (any of those may have
-   * landed). The server writes over one of these only. Anything else means another TA got there first, and
-   * their entry is kept (Fri 11/13: a TA's saves that couldn't get through landed later on top of another TA's).
+   * What the spreadsheet may hold right now, as far as this device knows: what the app showed before this change,
+   * plus this device's own saves for it that are still on the way (any of those may have landed). The server writes
+   * over one of these only. Anything else means another TA got there first, and theirs is kept.
    */
   function wasList(prev, shown) {
     if (!prev) return [shown];
-    const mine = prev.kind === 'late' ? lateKey(prev.late, prev.minutes) : fmt(prev.grade);
-    return [...new Set((prev.was || ['']).concat([mine]))];
+    return [...new Set((prev.was || ['']).concat([token(prev)]))];
   }
 
-  function pendingFor(key) { return S.pending[S.date + '|' + key]; }
+  function pendingOf(key, kind) { return S.pending[S.date + '|' + key + '|' + kind]; }
 
-  /** What the grade box should show: an unsaved local entry wins over the server's value. */
-  function valueOf(key) {
-    const p = pendingFor(key);
-    if (p) return p.grade;
-    const g = S.grades[key];
-    return g ? g[0] : '';
+  const TIMED_AT = { late: 5, left: 8 };    // where each lives in a marks entry
+
+  /** Here, Absent, '' (not marked) or other text typed in the sheet. An unsaved change wins over the server's. */
+  function attOf(key) {
+    const p = pendingOf(key, 'att');
+    if (p) return p.att;
+    const m = S.marks[key];
+    return m ? m[0] || '' : '';
   }
 
-  function isGraded(key) { return fmt(valueOf(key)) !== ''; }
+  function isMarked(key) { return attOf(key) !== ''; }
 
-  /** Late flag for a student today: an unsaved local change wins over the server's value. */
-  function lateOf(key) {
-    const p = S.pending[S.date + '|' + key + '|late'];
-    if (p) return p.late;
-    const g = S.grades[key];
-    return !!(g && g[5]);
+  /** {on, minutes} for Late (kind 'late') or Left early ('left'). */
+  function timedOf(key, kind) {
+    const p = pendingOf(key, kind);
+    if (p) return { on: !!p.on, minutes: p.on ? p.minutes || '' : '' };
+    const m = S.marks[key], i = TIMED_AT[kind];
+    return m && m[i] ? { on: true, minutes: m[i + 2] || '' } : { on: false, minutes: '' };
   }
 
-  /** How late a student was today (one of LATE_STEPS' minutes), or '' if they weren't, or nobody said how late. */
-  function minutesOf(key) {
-    const p = S.pending[S.date + '|' + key + '|late'];
-    if (p) return p.late && p.minutes || '';
-    const g = S.grades[key];
-    return g && g[5] && g[7] || '';
+  /** {flag, note} for a student ("s|DIS301|Name") or a group ("g|DIS301|4|A"). */
+  function flagOf(fkey) {
+    const p = pendingOf(fkey, 'flag');
+    if (p) return { flag: p.flag || '', note: p.note || '' };
+    const f = S.flags[fkey];
+    return f ? { flag: f[0] || '', note: f[1] || '' } : { flag: '', note: '' };
   }
 
   /** A step's minutes as TAs see them: "1–5", "6–10", … "26+". */
   function minutesLabel(m) {
-    const i = LATE_STEPS.findIndex(([s]) => s === m);
+    const i = MINUTE_STEPS.indexOf(m);
     if (i < 0) return String(m);
-    if (i === LATE_STEPS.length - 1) return m + '+';
-    const from = i ? LATE_STEPS[i - 1][0] + 1 : 1;
+    if (i === MINUTE_STEPS.length - 1) return m + '+';
+    const from = i ? MINUTE_STEPS[i - 1] + 1 : 1;
     return from === m ? String(m) : from + '–' + m;
-  }
-
-  /** The most a student can get today: 10, less for coming late. null: flagged late without saying how late. */
-  function maxFor(key) {
-    if (!lateOf(key)) return MAX_GRADE;
-    const step = LATE_STEPS.find(([m]) => m === minutesOf(key));
-    return step ? step[1] : null;
-  }
-
-  function capFor(key) { const m = maxFor(key); return m === null ? MAX_GRADE : m; }
-
-  /** What a tapped empty box fills in: 10, or a late student's max. null: late but not how late, so the grade is typed. */
-  function offerFor(key) {
-    const m = maxFor(key);
-    return m === null ? null : Math.min(DEFAULT_GRADE, m);
   }
 
   /** Takes the Sections tab's list from the server and remembers it on this device for next time. */
@@ -768,7 +786,7 @@
     return block ? block[2] : '';
   }
 
-  /** Roster students plus anyone graded who isn't on the roster (walk-ins, section switchers). */
+  /** Roster students plus anyone marked or flagged who isn't on the roster (walk-ins, section switchers). */
   function studentsFor(sec) {
     const list = (S.roster[sec] || []).map(([name, table, group]) => ({ key: sec + '|' + name, name, table, group }));
     const seen = new Set(list.map(s => s.key));
@@ -778,11 +796,14 @@
       seen.add(key);
       list.push({ key, name, table: normTable(table), group: String(group || '').toUpperCase(), extra: true });
     };
-    for (const [key, g] of Object.entries(S.grades)) {
-      if (key.startsWith(sec + '|') && (fmt(g[0]) !== '' || g[5])) extra(key.slice(sec.length + 1), g[3], g[4]);
+    for (const [key, m] of Object.entries(S.marks)) {
+      if (key.startsWith(sec + '|') && (m[0] || m[5] || m[8])) extra(key.slice(sec.length + 1), m[3], m[4]);
+    }
+    for (const [fkey, f] of Object.entries(S.flags)) {
+      if (fkey.startsWith('s|' + sec + '|')) extra(fkey.slice(sec.length + 3), f[4], f[5]);
     }
     for (const p of Object.values(S.pending)) {
-      if (p.date === S.date && p.section === sec) extra(p.student, p.table, p.group);
+      if (p.date === S.date && p.section === sec && p.student) extra(p.student, p.table, p.group);
     }
     for (const a of S.added[S.date + '|' + sec] || []) extra(a.name, a.table, '');
     return list;
@@ -790,15 +811,21 @@
 
   function tally(sec) {
     const students = studentsFor(sec);
-    let graded = 0, sum = 0, late = 0;
+    let marked = 0, absent = 0, late = 0, left = 0, flagged = 0;
     for (const s of students) {
-      if (lateOf(s.key)) late++;
-      const v = valueOf(s.key);
-      if (fmt(v) === '') continue;
-      graded++;
-      sum += Number(v) || 0;
+      const a = attOf(s.key);
+      if (a !== '') marked++;
+      if (a === ABSENT) absent++;
+      if (timedOf(s.key, 'late').on) late++;
+      if (timedOf(s.key, 'left').on) left++;
+      if (flagOf('s|' + s.key).flag) flagged++;
     }
-    return { students, total: students.length, graded, late, avg: graded ? sum / graded : null };
+    const groups = new Set(Object.keys(S.flags).filter(k => k.startsWith('g|' + sec + '|')));
+    for (const p of Object.values(S.pending)) {
+      if (p.date === S.date && p.kind === 'flag' && p.key.startsWith('g|' + sec + '|')) groups.add(p.key);
+    }
+    for (const g of groups) if (flagOf(g).flag) flagged++;
+    return { students, total: students.length, marked, absent, late, left, flagged };
   }
 
   function cmpTable(a, b) {
@@ -854,7 +881,7 @@
         const where = whereText(sec);
         return h('button', { class: 'tab', 'data-view': sec, 'aria-current': String(S.view === sec),
             title: 'Section ' + shortName(sec) + (where ? ' · ' + where : '') },
-          shortName(sec), h('small', {}, t ? t.graded + '/' + t.total : ' '));
+          shortName(sec), h('small', {}, t ? t.marked + '/' + t.total : ' '));
       }),
       h('button', { class: 'tab', 'data-view': 'overview', 'aria-current': String(S.view === 'overview') },
         'All', h('small', {}, 'overview'))
@@ -872,11 +899,11 @@
     els.strip.replaceChildren(
       h('span', { class: 'strip-label' }, 'Table'),
       ...byTable(studentsFor(S.view)).map(([table, list]) => {
-        const n = list.filter(s => isGraded(s.key)).length;
+        const n = list.filter(s => isMarked(s.key)).length;
         const cls = !loaded || n === 0 ? '' : n === list.length ? ' done' : ' part';
         const ta = taFor(S.view, table);
         return h('button', { class: 'chip' + cls, 'data-table': table,
-          title: `Table ${table}${ta ? ' (' + ta + ')' : ''}: ${n} of ${list.length} graded` }, String(table));
+          title: `Table ${table}${ta ? ' (' + ta + ')' : ''}: ${n} of ${list.length} marked` }, String(table));
       })
     );
     measureHeader();
@@ -894,7 +921,7 @@
     els.status.className = 'status ' + cls;
     els.status.textContent = text;
     els.status.title = errs
-      ? 'These grades are kept on this device and will keep retrying. Don’t close this page until the dot turns green.'
+      ? 'These changes are kept on this device and will keep retrying. Don’t close this page until the dot turns green.'
       : '';
     // Anything that failed, or is taking a while, gets a banner nobody can miss.
     const now = Date.now();
@@ -915,8 +942,8 @@
       const n = clashes.length;
       const names = [...new Set(clashes.map(c => c.student + (c.date !== S.date ? ' (' + dayLabel(c.date) + ')' : '')))];
       els.alertText.replaceChildren(
-        n === 1 ? 'One change wasn’t saved: another TA changed that student first, so theirs was kept.'
-          : n + ' changes weren’t saved: another TA changed those students first, so theirs were kept.',
+        n === 1 ? 'One change wasn’t saved: another TA changed that first, so theirs was kept.'
+          : n + ' changes weren’t saved: another TA changed those first, so theirs were kept.',
         h('small', {}, (names.length > 4 ? names.slice(0, 4).join('; ') + '; …' : names.join('; '))
           + '. If yours is right, enter it again.'));
     }
@@ -934,11 +961,13 @@
   }
 
   function countBits(t) {
-    if (S.loadedDate !== S.date) return ['Loading grades…'];
+    if (S.loadedDate !== S.date) return ['Loading…'];
     // No nulls: replaceChildren() would print them as the text "null".
-    const bits = [h('b', {}, String(t.graded)), ' of ' + t.total + ' graded'];
-    if (t.avg !== null) bits.push(h('span', { class: 'avg' }, '· avg ' + t.avg.toFixed(1)));
+    const bits = [h('b', {}, String(t.marked)), ' of ' + t.total + ' marked'];
+    if (t.absent) bits.push(h('span', { class: 'avg' }, '· ' + t.absent + ' absent'));
     if (t.late) bits.push(h('span', { class: 'avg late-count' }, '· ' + t.late + ' late'));
+    if (t.left) bits.push(h('span', { class: 'avg left-count' }, '· ' + t.left + ' left early'));
+    if (t.flagged) bits.push(h('span', { class: 'avg flag-count' }, '· ' + t.flagged + (t.flagged === 1 ? ' flag' : ' flags')));
     return bits;
   }
 
@@ -948,7 +977,7 @@
       ? h('p', { class: 'whoami' }, 'Signed in as ' + S.me)
       : h('label', { class: 'whoami' }, 'Your name',
           h('input', { id: 'myname', type: 'text', value: S.name, maxlength: '60', autocomplete: 'name',
-            placeholder: 'so the head TA knows who entered grades' }));
+            placeholder: 'so the head TA knows who marked attendance' }));
     els.main.replaceChildren(
       h('section', { class: 'summary' },
         h('div', { class: 'sum-line' },
@@ -960,7 +989,7 @@
         taLine(sec),
         h('div', { class: 'tools' },
           h('input', { type: 'search', id: 'q', value: S.q, placeholder: 'Find a student', autocomplete: 'off', 'aria-label': 'Find a student' }),
-          h('label', { class: 'toggle' }, h('input', { type: 'checkbox', id: 'missing', checked: S.onlyMissing }), 'Only ungraded')),
+          h('label', { class: 'toggle' }, h('input', { type: 'checkbox', id: 'missing', checked: S.onlyMissing }), 'Only unmarked')),
         who),
       h('div', { id: 'list' }),
       addStudentForm(sec)
@@ -990,22 +1019,25 @@
     const cards = [];
     for (const [table, members] of byTable(studentsFor(sec))) {
       const visible = new Set(members.filter(s =>
-        (!q || norm(s.name).includes(q)) && (!S.onlyMissing || !isGraded(s.key))));
+        (!q || norm(s.name).includes(q)) && (!S.onlyMissing || !isMarked(s.key))));
       if (!visible.size) continue;
       const groups = byGroup(members);
       const lettered = groups.some(([g]) => g !== '');
+      const plain = !lettered && table !== '—';    // one group per table: its tools go on the table's heading
       const card = h('article', { class: 'table', id: 'table-' + table },
         h('h2', {}, h('span', {}, 'Table ' + table,
             taFor(sec, table) ? h('span', { class: 'table-ta' }, ' · ' + taFor(sec, table)) : null),
           h('span', { class: 'tcount', 'data-tcount': table }),
-          lettered ? null : fillBox(members, 'table ' + table)));
+          plain ? groupTools(sec, table, '', members, loaded) : null),
+        plain ? groupPanel(sec, table, '', loaded) : null);
       for (const [g, people] of groups) {
         const shown = people.filter(s => visible.has(s));
         if (!shown.length) continue;
         if (lettered) {
           card.append(h('div', { class: 'group-head' },
             h('span', {}, g ? 'Group ' + g : 'Not in a group'),
-            g ? fillBox(people, 'group ' + table + g) : null));
+            g ? groupTools(sec, table, g, people, loaded) : null));
+          if (g) card.append(groupPanel(sec, table, g, loaded));
         }
         for (const s of shown) card.append(studentRow(s, loaded));
       }
@@ -1014,94 +1046,182 @@
     if (!cards.length) {
       cards.push(h('p', { class: 'empty' },
         S.q ? 'No student matches “' + S.q + '”.'
-          : S.onlyMissing ? 'Everyone in this section has a grade.'
+          : S.onlyMissing ? 'Everyone in this section is marked.'
           : 'No students on the roster for this section.'));
     }
     list.replaceChildren(...cards);
+    paintGroups();
     refreshCounts();
   }
 
-  function fillBox(members, label) {
-    return h('label', { class: 'fill' }, 'Same for all',
-      h('input', {
-        class: 'fill-in', type: 'text', inputmode: 'decimal', enterkeyhint: 'done', maxlength: '5',
-        autocomplete: 'off', 'aria-label': 'Give everyone in ' + label + ' the same grade',
-        'data-keys': JSON.stringify(members.map(m => m.key))
-      }));
+  /** A group's flag (shown when set), its ⚑ button, and All here. */
+  function groupTools(sec, table, g, members, loaded) {
+    const gkey = groupKey(sec, table, g);
+    const label = groupName(table, g);
+    const el = h('span', { class: 'gtools', 'data-gkey': gkey, 'data-keys': JSON.stringify(members.map(m => m.key)) },
+      h('span', { class: 'tag tag-flag gtag', hidden: true }),
+      h('button', { type: 'button', class: 'pill gmore-btn', 'data-gmore': '', 'aria-expanded': 'false',
+        'aria-label': 'Flag ' + label, title: 'Flag ' + label, disabled: !loaded }, '⚑'),
+      h('button', { type: 'button', class: 'pill allhere-btn', 'data-allhere': '',
+        'aria-label': 'Mark everyone in ' + label + ' here', disabled: !loaded }, 'All here'));
+    return el;
+  }
+
+  function groupPanel(sec, table, g, loaded) {
+    const gkey = groupKey(sec, table, g);
+    const label = groupName(table, g);
+    return h('div', { class: 'gpanel', 'data-gpanel': gkey, hidden: true },
+      h('span', { class: 'panel-label' }, 'Flag ' + label),
+      ...GROUP_FLAGS.map(([v, text]) => h('button', { type: 'button', class: 'pill flag-opt', 'data-gflag': v,
+        'aria-pressed': 'false', disabled: !loaded }, text)),
+      h('input', { class: 'note', type: 'text', maxlength: String(NOTE_MAX), autocomplete: 'off', enterkeyhint: 'done',
+        placeholder: 'Note (optional): what happened?', 'aria-label': 'Note about ' + label, 'data-fkey': gkey,
+        hidden: true, disabled: !loaded }));
+  }
+
+  function minutesPick(kind, name, loaded) {
+    const late = kind === 'late';
+    return h('div', { class: 'pick', 'data-pick': kind, role: 'group', hidden: true,
+        'aria-label': late ? 'How late ' + name + ' came' : 'How early ' + name + ' left' },
+      h('span', { class: 'pick-label' }, late ? 'Minutes late' : 'Minutes early'),
+      h('div', { class: 'mins' },
+        ...MINUTE_STEPS.map(m => h('button', { type: 'button', class: 'min', 'data-mins': m, 'data-kind': kind,
+          'aria-pressed': 'false', 'aria-label': minutesLabel(m) + (late ? ' minutes late' : ' minutes early'),
+          disabled: !loaded }, minutesLabel(m)))));
   }
 
   function studentRow(s, loaded) {
-    const input = h('input', {
-      class: 'grade', type: 'text', inputmode: 'decimal', enterkeyhint: 'next', maxlength: '5',
-      placeholder: String(DEFAULT_GRADE),
-      autocomplete: 'off', spellcheck: 'false', 'aria-label': 'Grade for ' + s.name,
-      'data-key': s.key, 'data-table': s.table, 'data-group': s.group, disabled: !loaded
-    });
-    input.value = fmt(valueOf(s.key));
-    const row = h('div', { class: 'row', 'data-key': s.key },
+    const dis = !loaded;
+    const row = h('div', { class: 'row', 'data-key': s.key, 'data-table': s.table, 'data-group': s.group },
       h('div', { class: 'who' },
         h('span', { class: 'name' }, s.name),
         s.extra ? h('span', { class: 'tag' }, 'not on roster') : null,
+        h('span', { class: 'tag tag-left', hidden: true }),
+        h('span', { class: 'tag tag-flag', hidden: true }),
         h('span', { class: 'msg' })),
-      h('button', { type: 'button', class: 'absent-btn', 'data-absent': s.key, 'aria-pressed': 'false',
-        'aria-label': 'Absent: ' + s.name, disabled: !loaded }, 'Absent'),
-      h('button', { type: 'button', class: 'late-btn', 'data-late': s.key, 'aria-pressed': 'false',
-        'aria-label': 'Late: ' + s.name, disabled: !loaded }, 'Late'),
+      h('button', { type: 'button', class: 'pill here-btn', 'data-here': '', 'aria-pressed': 'false',
+        'aria-label': 'Here: ' + s.name, disabled: dis }, 'Here'),
+      h('button', { type: 'button', class: 'pill absent-btn', 'data-absent': '', 'aria-pressed': 'false',
+        'aria-label': 'Absent: ' + s.name, disabled: dis }, 'Absent'),
+      h('button', { type: 'button', class: 'pill late-btn', 'data-late': '', 'aria-pressed': 'false',
+        'aria-label': 'Late: ' + s.name, disabled: dis }, 'Late'),
+      h('button', { type: 'button', class: 'pill more-btn', 'data-more': '', 'aria-expanded': 'false',
+        'aria-label': 'More for ' + s.name + ': left early, flags', title: 'Left early, flags', disabled: dis }, '⋯'),
       h('span', { class: 'mark', 'aria-hidden': 'true' }),
-      input,
-      h('div', { class: 'late-pick', role: 'group', 'aria-label': 'How late ' + s.name + ' was', hidden: true },
-        h('span', { class: 'late-pick-label' }, 'Minutes late'),
-        h('span', { class: 'late-max' }),
-        h('div', { class: 'late-mins' },
-          ...LATE_STEPS.map(([m, max]) => h('button', { type: 'button', class: 'late-min', 'data-mins': m,
-            'aria-pressed': 'false', 'aria-label': minutesLabel(m) + ' minutes late, max ' + max, disabled: !loaded },
-            minutesLabel(m))))));
+      minutesPick('late', s.name, loaded),
+      h('div', { class: 'panel', hidden: true },
+        h('div', { class: 'panel-line' },
+          h('button', { type: 'button', class: 'pill left-btn', 'data-left': '', 'aria-pressed': 'false',
+            'aria-label': 'Left early: ' + s.name, disabled: dis }, 'Left early')),
+        minutesPick('left', s.name, loaded),
+        h('div', { class: 'panel-line' },
+          h('span', { class: 'panel-label' }, 'Flag'),
+          ...STUDENT_FLAGS.map(([v, text]) => h('button', { type: 'button', class: 'pill flag-opt', 'data-flag': v,
+            'aria-pressed': 'false', disabled: dis }, text))),
+        h('input', { class: 'note', type: 'text', maxlength: String(NOTE_MAX), autocomplete: 'off', enterkeyhint: 'done',
+          placeholder: 'Note (optional): what happened?', 'aria-label': 'Note about ' + s.name,
+          'data-fkey': 's|' + s.key, hidden: true, disabled: dis })));
     paintRow(row);
     return row;
   }
 
+  function setPressed(el, on) { if (el) el.setAttribute('aria-pressed', String(!!on)); }
+
+  function paintPick(pick, t) {
+    pick.hidden = !t.on;
+    pick.querySelectorAll('[data-mins]').forEach(b => setPressed(b, Number(b.dataset.mins) === t.minutes));
+  }
+
+  function paintNote(input, f) {
+    input.hidden = !f.flag;
+    if (input !== document.activeElement && input.value !== f.note) input.value = f.note;
+  }
+
   function paintRow(row) {
     const key = row.dataset.key;
-    const mine = [pendingFor(key), S.pending[S.date + '|' + key + '|late']].filter(Boolean);
+    const fkey = 's|' + key;
+    const mine = ['att', 'late', 'left'].map(k => pendingOf(key, k)).concat([pendingOf(fkey, 'flag')]).filter(Boolean);
     const failed = mine.find(p => p.state === 'error');
-    const g = S.grades[key];
-    const late = lateOf(key);
-    let state = '';
-    if (mine.length) state = failed ? 'error' : 'saving';
-    else if (g && fmt(g[0]) !== '') state = 'saved';
-    row.dataset.s = state;
-    row.classList.toggle('is-late', late);
-    const zero = isGraded(key) && Number(valueOf(key)) === 0;
-    row.classList.toggle('is-zero', zero);
-    const btn = row.querySelector('.late-btn');
-    if (btn) btn.setAttribute('aria-pressed', String(late));
-    const absentBtn = row.querySelector('.absent-btn');
-    if (absentBtn) absentBtn.setAttribute('aria-pressed', String(zero));
-    const max = maxFor(key);
-    const box = row.querySelector('input.grade');
-    if (box) box.placeholder = !late ? String(DEFAULT_GRADE) : max === null ? 'late' : 'max ' + max;
-    const pick = row.querySelector('.late-pick');
-    if (pick) {
-      pick.hidden = !late;
-      const mins = minutesOf(key);
-      pick.querySelectorAll('[data-mins]').forEach(b => b.setAttribute('aria-pressed', String(Number(b.dataset.mins) === mins)));
-      pick.querySelector('.late-max').textContent = max === null ? 'how late?' : 'max ' + max;
-    }
-    const msg = row.querySelector('.msg');
-    const clash = S.conflicts[S.date + '|' + key] || S.conflicts[S.date + '|' + key + '|late'];
+    const att = attOf(key), late = timedOf(key, 'late'), left = timedOf(key, 'left'), flag = flagOf(fkey);
+    const m = S.marks[key];
+    row.dataset.s = mine.length ? (failed ? 'error' : 'saving') : m && m[0] ? 'saved' : '';
+    row.classList.toggle('is-absent', att === ABSENT);
+    row.classList.toggle('is-late', late.on);
+    row.classList.toggle('is-left', left.on);
+    setPressed(row.querySelector('.here-btn'), att === HERE);
+    setPressed(row.querySelector('.absent-btn'), att === ABSENT);
+    setPressed(row.querySelector('.late-btn'), late.on);
+    setPressed(row.querySelector('.left-btn'), left.on);
+    paintPick(row.querySelector('[data-pick="late"]'), late);
+    paintPick(row.querySelector('[data-pick="left"]'), left);
+    row.querySelectorAll('[data-flag]').forEach(b => setPressed(b, b.dataset.flag === flag.flag));
+    paintNote(row.querySelector('.note'), flag);
+    const open = S.open.has(key);
+    row.querySelector('.panel').hidden = !open;
+    const more = row.querySelector('.more-btn');
+    more.setAttribute('aria-expanded', String(open));
+    more.classList.toggle('has', left.on || !!flag.flag);
+    const leftTag = row.querySelector('.tag-left');
+    leftTag.hidden = !left.on;
+    leftTag.textContent = 'left early' + (left.minutes ? ' ' + minutesLabel(left.minutes) : '');
+    const flagTag = row.querySelector('.who .tag-flag');
+    flagTag.hidden = !flag.flag;
+    flagTag.textContent = '⚑ ' + flagLabel(flag.flag);
+    flagTag.title = flag.note;
+    const clash = ['att', 'late', 'left'].map(k => S.conflicts[S.date + '|' + key + '|' + k])
+      .concat([S.conflicts[S.date + '|' + fkey + '|flag']]).find(Boolean);
     row.classList.toggle('conflict', !!clash && !failed);
-    if (msg && !row.classList.contains('invalid')) {
-      if (failed) setMsg(row, 'Not saved yet, retrying…', 'save');
-      else if (clash) setMsg(row, conflictText(clash), 'conflict');
-      else if (msg.dataset.kind === 'save' || msg.dataset.kind === 'conflict') setMsg(row, '');
-    }
+    const msg = row.querySelector('.msg');
+    if (failed) setMsg(row, 'Not saved yet, retrying…', 'save');
+    else if (clash) setMsg(row, conflictText(clash), 'conflict');
+    else if (msg.dataset.kind === 'save' || msg.dataset.kind === 'conflict') setMsg(row, '');
     row.title = failed
       ? 'Not saved yet, retrying' + (failed.error ? ' (' + failed.error + ')' : '')
-      : g && fmt(g[0]) !== '' && g[1] ? 'Entered by ' + g[1] + (g[2] ? ' at ' + timeLabel(g[2]) : '') : '';
+      : m && m[0] && m[1] ? 'Marked by ' + m[1] + (m[2] ? ' at ' + timeLabel(m[2]) : '') : '';
   }
+
+  /** A group's flag, its panel, and whether All here has anyone left to mark. */
+  function paintGroup(tools) {
+    const gkey = tools.dataset.gkey;
+    const f = flagOf(gkey);
+    const open = S.open.has(gkey);
+    const tag = tools.querySelector('.gtag');
+    tag.hidden = !f.flag;
+    tag.textContent = '⚑ ' + flagLabel(f.flag);
+    tag.title = f.note;
+    const btn = tools.querySelector('.gmore-btn');
+    btn.setAttribute('aria-expanded', String(open));
+    btn.classList.toggle('has', !!f.flag);
+    const keys = JSON.parse(tools.dataset.keys);
+    const left = keys.filter(k => !isMarked(k)).length;
+    const all = tools.querySelector('.allhere-btn');
+    all.textContent = !left ? 'All marked' : left < keys.length ? 'Rest here' : 'All here';
+    all.disabled = !left || S.loadedDate !== S.date;
+    const panel = els.main.querySelector('[data-gpanel="' + CSS.escape(gkey) + '"]');
+    if (panel) {
+      panel.hidden = !open;
+      panel.querySelectorAll('[data-gflag]').forEach(b => setPressed(b, b.dataset.gflag === f.flag));
+      paintNote(panel.querySelector('.note'), f);
+    }
+  }
+
+  function paintGroups() { els.main.querySelectorAll('.gtools').forEach(paintGroup); }
 
   function rowFor(key) {
     return els.main.querySelector('.row[data-key="' + CSS.escape(key) + '"]');
+  }
+
+  function groupFor(gkey) {
+    return els.main.querySelector('.gtools[data-gkey="' + CSS.escape(gkey) + '"]');
+  }
+
+  /** Repaints whatever shows this student or group. */
+  function repaint(key) {
+    if (key.startsWith('g|')) { const g = groupFor(key); if (g) paintGroup(g); return; }
+    const k = key.startsWith('s|') ? key.slice(2) : key;
+    const row = rowFor(k);
+    if (row) paintRow(row);
+    paintGroups();    // All here depends on who's marked
   }
 
   function refreshCounts() {
@@ -1116,7 +1236,7 @@
     for (const [table, members] of byTable(t.students)) {
       const el = els.main.querySelector('[data-tcount="' + CSS.escape(String(table)) + '"]');
       if (!el) continue;
-      const n = members.filter(s => isGraded(s.key)).length;
+      const n = members.filter(s => isMarked(s.key)).length;
       el.textContent = n + ' / ' + members.length;
       el.classList.toggle('full', n === members.length);
     }
@@ -1138,51 +1258,54 @@
       S.q = '';
       S.onlyMissing = false;
       renderSection(sec);
-      const input = els.main.querySelector('input.grade[data-key="' + CSS.escape(sec + '|' + n) + '"]');
-      if (input) {
-        input.closest('.row').classList.add('flash');
-        input.focus();
+      const row = rowFor(sec + '|' + n);
+      if (row) {
+        row.classList.add('flash');
+        row.scrollIntoView({ block: 'center', behavior: 'smooth' });
       }
     });
     return h('details', { class: 'add' },
       h('summary', {}, '+ Student not on this list'),
-      h('p', { class: 'add-hint' }, 'For someone who is here but not on this roster (for example, they switched sections). They’re added to the spreadsheet once you enter a grade.'),
+      h('p', { class: 'add-hint' }, 'For someone who is here but not on this roster (for example, they switched sections). They’re added to the spreadsheet once you mark them.'),
       form);
   }
 
   function renderOverview() {
     const loaded = S.loadedDate === S.date;
     const tallies = SECTIONS.map(tally);
-    const graded = tallies.reduce((a, t) => a + t.graded, 0);
+    const marked = tallies.reduce((a, t) => a + t.marked, 0);
     const total = tallies.reduce((a, t) => a + t.total, 0);
     els.main.replaceChildren(
       h('section', { class: 'ov-head' },
         h('h1', {}, dayLabel(S.date)),
-        h('p', {}, loaded ? graded + ' of ' + total + ' students graded in ' +
-          (SECTIONS.length === 1 ? 'the one section.' : 'all ' + SECTIONS.length + ' sections.') : 'Loading grades…')),
+        h('p', {}, loaded ? marked + ' of ' + total + ' students marked in ' +
+          (SECTIONS.length === 1 ? 'the one section.' : 'all ' + SECTIONS.length + ' sections.') : 'Loading…')),
       h('div', { class: 'ov-grid' }, ...SECTIONS.map((sec, i) => {
         const t = tallies[i];
-        const missing = t.total - t.graded;
+        const missing = t.total - t.marked;
+        const extras = [t.absent ? t.absent + ' absent' : '', t.flagged ? t.flagged + (t.flagged === 1 ? ' flag' : ' flags') : '']
+          .filter(Boolean).join(' · ');
         return h('button', { class: 'card', 'data-go': sec },
           h('div', { class: 'card-top' }, h('span', {}, 'Section ' + shortName(sec)), h('span', {}, loaded ? pct(t) + '%' : '')),
           whereText(sec) ? h('div', { class: 'card-where' }, whereText(sec)) : null,
-          h('div', { class: 'card-big' }, loaded ? [h('b', {}, String(t.graded)), ' / ' + t.total + ' graded'] : 'Loading…'),
+          h('div', { class: 'card-big' }, loaded ? [h('b', {}, String(t.marked)), ' / ' + t.total + ' marked'] : 'Loading…'),
           h('div', { class: 'meter', 'aria-hidden': 'true' }, h('i', { style: 'width:' + (loaded ? pct(t) : 0) + '%' })),
           h('div', { class: 'card-foot' + (loaded && !missing ? ' done' : '') },
-            h('span', {}, !loaded ? '' : missing ? missing + ' still need a grade →' : 'Everyone graded ✓'),
-            loaded && t.avg !== null ? h('span', { class: 'avg' }, 'avg ' + t.avg.toFixed(1)) : null));
+            h('span', {}, !loaded ? '' : missing ? missing + ' not marked yet →' : 'Everyone marked ✓'),
+            loaded && extras ? h('span', { class: 'avg' }, extras) : null));
       })),
       h('p', { class: 'ov-note' },
-        'Grades save to the ', h('b', {}, '“' + tabName(S.date) + '”'),
-        ' tab of the grades spreadsheet the moment they’re entered, and every change is also recorded in the “Change log” tab. ',
+        'Attendance saves to the ', h('b', {}, '“' + tabName(S.date) + '”'),
+        ' tab of the attendance spreadsheet the moment it’s marked, flags go on the “Flags” tab, and every change is ' +
+        'also recorded in the “Change log” tab. ',
         S.sheetUrl ? h('a', { href: S.sheetUrl, target: '_blank', rel: 'noopener' }, 'Open the spreadsheet') : null)
     );
   }
 
-  // ------------------------------------------------------------ saving
+  // ------------------------------------------------------------ changes
 
   const inflight = new Map();    // pending key -> token of the request now out for it
-  const idleTimers = new WeakMap();
+  const noteTimers = new WeakMap();
   let retryTimer = null;
 
   function setMsg(row, text, kind) {
@@ -1192,203 +1315,207 @@
     msg.classList.toggle('note', kind === 'note' || kind === 'conflict');
   }
 
-  /** Under the name: "Your 10 wasn't saved: Lee entered 0 first." */
+  /** Under the name: "Your Here wasn't saved: Lee marked Absent first." */
   function conflictText(c) {
     const by = c.by || 'another TA';
-    if (c.late) return 'Your Late change wasn’t saved: ' + by + ' changed it first.';
-    const theirs = fmt(c.theirs);
-    const mine = fmt(c.mine) === '' ? 'Clearing this' : 'Your ' + fmt(c.mine);
-    return mine + ' wasn’t saved: ' + (theirs === '' ? by + ' cleared it first.' : by + ' entered ' + theirs + ' first.');
+    if (c.kind === 'late') return 'Your Late change wasn’t saved: ' + by + ' changed it first.';
+    if (c.kind === 'left') return 'Your Left early change wasn’t saved: ' + by + ' changed it first.';
+    if (c.kind === 'flag') return 'Your flag wasn’t saved: ' + by + ' changed it first.';
+    const mine = c.mine === '' ? 'Clearing this' : 'Your ' + c.mine;
+    return mine + ' wasn’t saved: ' + (c.theirs === '' ? by + ' cleared it first.' : by + ' marked ' + c.theirs + ' first.');
   }
 
-  function showInvalid(row, bad) {
-    row.classList.toggle('invalid', bad);
-    const key = row.dataset.key, max = capFor(key);
-    if (bad) setMsg(row, max < MAX_GRADE ? 'Late ' + minutesLabel(minutesOf(key)) + ' min: enter 0 to ' + max
-      : 'Enter a number from 0 to ' + MAX_GRADE, 'invalid');
-    else if (row.querySelector('.msg').dataset.kind !== 'save') setMsg(row, '');
-  }
-
-  /** Validate a grade box and queue it for saving. Returns false if the value isn't a valid grade. */
-  function commit(input) {
-    clearTimeout(idleTimers.get(input));
-    delete input.dataset.offer;
-    const row = input.closest('.row');
-    const key = input.dataset.key;
-    const g = parseGrade(input.value, capFor(key));
-    showInvalid(row, g === null);
-    if (g === null) return false;
-    if (same(g, valueOf(key))) return true;
-    const i = key.indexOf('|');
-    queueSave({
-      date: S.date, section: key.slice(0, i), student: key.slice(i + 1), grade: g,
-      table: normTable(input.dataset.table), group: input.dataset.group || ''
-    });
-    return true;
-  }
-
-  function commitFill(input) {
-    const g = parseGrade(input.value);
-    if (g === null || g === '') { input.value = ''; return; }
-    const keys = JSON.parse(input.dataset.keys);
-    const byKey = new Map(studentsFor(S.view).map(s => [s.key, s]));
-    for (const key of keys) {
-      const s = byKey.get(key);
-      const gs = Math.min(g, capFor(key));    // a late student gets no more than their max
-      if (!s || same(gs, valueOf(key))) continue;
-      queueSave({ date: S.date, section: S.view, student: s.name, grade: gs, table: s.table, group: s.group });
-      const row = rowFor(key);
-      if (row) {
-        const box = row.querySelector('input.grade');
-        box.value = fmt(gs);
-        showInvalid(row, false);
-      }
-    }
-    input.value = '';
-  }
-
-  function queueSave(p) {
-    const pk = p.date + '|' + p.section + '|' + p.student;
-    delete S.lateFilled[pk];    // any other grade replaces the one Late filled in (setLateness re-marks its own)
-    delete S.conflicts[pk];     // a TA who changes it again has seen the other TA's grade
-    const known = p.date === S.date ? S.grades[p.section + '|' + p.student] : null;
-    p.was = wasList(S.pending[pk], known ? fmt(known[0]) : '');
+  /** Queue one change for saving. p = {kind, key, section, student?, table, group, att | on+minutes | flag+note}. */
+  function queue(p, shown) {
+    p.date = S.date;
+    const pk = p.date + '|' + p.key + '|' + p.kind;
+    delete S.conflicts[pk];     // a TA who changes it again has seen the other TA's
+    p.was = wasList(S.pending[pk], shown);
     S.pending[pk] = Object.assign(p, { state: 'queued', since: Date.now() });
     savePending();
-    const row = rowFor(p.section + '|' + p.student);
-    if (row) paintRow(row);
+    repaint(p.key);
     refreshCounts();
     flush();
   }
 
-  /**
-   * The Late button: flags a student as 1–5 minutes late (the picker under their name changes that) and fills in
-   * their max if they have no grade yet, or clears it.
-   */
-  function toggleLate(btn) {
-    setLateness(btn.closest('.row'), !lateOf(btn.dataset.late), LATE_STEPS[0][0]);
-  }
-
-  /**
-   * The Absent button: saves a 0, the same as typing it (so the name is struck through), or clears a 0 back to
-   * empty. Marking someone absent also takes off their Late flag, since they weren't late.
-   */
-  function toggleAbsent(btn) {
-    const row = btn.closest('.row');
+  /** A row's student as {key, section, student, table, group}. */
+  function who(row) {
     const key = row.dataset.key;
-    const input = row.querySelector('input.grade');
-    const absent = isGraded(key) && Number(valueOf(key)) === 0;
-    clearTimeout(idleTimers.get(input));
-    delete input.dataset.offer;    // a 10 the box was offering was never given
-    delete input.dataset.touched;
-    input.value = absent ? '' : '0';
-    commit(input);
-    if (!absent && lateOf(key)) setLateness(row, false);
+    return Object.assign({ key, table: normTable(row.dataset.table), group: row.dataset.group || '' }, splitKey(key));
   }
 
-  /** One of the minutes buttons under a late student's name. */
+  function saveAtt(s, att, keepFilled) {
+    if (attOf(s.key) === att) return;
+    if (!keepFilled) delete S.attFilled[S.date + '|' + s.key];
+    const m = S.marks[s.key];
+    queue({ kind: 'att', key: s.key, section: s.section, student: s.student, table: s.table, group: s.group, att },
+      m ? m[0] || '' : '');
+  }
+
+  function saveTimed(s, kind, on, minutes) {
+    const cur = timedOf(s.key, kind);
+    if (cur.on === on && (!on || cur.minutes === minutes)) return;
+    const m = S.marks[s.key], i = TIMED_AT[kind];
+    queue({ kind, key: s.key, section: s.section, student: s.student, table: s.table, group: s.group, on,
+            minutes: on ? minutes : '' }, m && m[i] ? timedKey(true, m[i + 2] || '') : '');
+  }
+
+  function saveFlag(fkey, flag, note, ctx) {
+    const cur = flagOf(fkey);
+    note = flag ? cleanNote(note) : '';
+    if (cur.flag === flag && cur.note === note) return;
+    const f = S.flags[fkey];
+    queue(Object.assign({ kind: 'flag', key: fkey, flag, note }, ctx), f ? f[0] : '');
+  }
+
+  /** Here. A tap on a Here that's already on clears it, unless the student is flagged late or leaving early. */
+  function tapHere(row) {
+    const s = who(row);
+    if (attOf(s.key) !== HERE) { saveAtt(s, HERE); return; }
+    if (timedOf(s.key, 'late').on || timedOf(s.key, 'left').on) {
+      setMsg(row, 'Late and Left early mean they were here. Clear those first.', 'note');
+      return;
+    }
+    saveAtt(s, '');
+  }
+
+  /** Absent, or a tap on an Absent that's on clears it. Marking someone absent takes off Late and Left early. */
+  function tapAbsent(row) {
+    const s = who(row);
+    if (attOf(s.key) === ABSENT) { saveAtt(s, ''); return; }
+    saveAtt(s, ABSENT);
+    saveTimed(s, 'late', false);
+    saveTimed(s, 'left', false);
+  }
+
+  /**
+   * Late or Left early: on at the first step (1–5 minutes; the picker changes that), or off. Either one means the
+   * student was here, so a student not marked Here is marked Here. Turning it off again (with the other off too)
+   * puts back what Late or Left early replaced, if nobody has changed it since, so a mis-tap marks no one.
+   */
+  function toggleTimed(row, kind) {
+    const s = who(row);
+    const lk = S.date + '|' + s.key;
+    if (!timedOf(s.key, kind).on) {
+      saveTimed(s, kind, true, MINUTE_STEPS[0]);
+      const att = attOf(s.key);
+      if (att !== HERE) {
+        S.attFilled[lk] = att;
+        saveAtt(s, HERE, true);
+      }
+    } else {
+      saveTimed(s, kind, false);
+      const other = kind === 'late' ? 'left' : 'late';
+      if (lk in S.attFilled && !timedOf(s.key, other).on && attOf(s.key) === HERE) {
+        const back = S.attFilled[lk];
+        delete S.attFilled[lk];
+        saveAtt(s, back, true);
+      }
+    }
+  }
+
   function pickMinutes(btn) {
     const row = btn.closest('.row');
-    const m = Number(btn.dataset.mins);
-    if (lateOf(row.dataset.key) && minutesOf(row.dataset.key) === m) return;
-    setLateness(row, true, m);
+    saveTimed(who(row), btn.dataset.kind, true, Number(btn.dataset.mins));
   }
 
-  /**
-   * Flag, re-time or clear a late student. An ungraded student gets their max filled in and saved: TAs read the
-   * max as the grade, so it has to be one. After that the grade follows the new max when it was at the old one
-   * (full credit stays full credit), and anything above the new max comes down to it. Other grades are left alone.
-   * Clearing Late empties a box that Late filled in and nobody changed, so a mis-tap doesn't grade anyone.
-   */
-  function setLateness(row, late, minutes) {
-    const key = row.dataset.key;
-    const input = row.querySelector('input.grade');
-    const i = key.indexOf('|');
-    const section = key.slice(0, i), student = key.slice(i + 1);
-    const table = normTable(input.dataset.table), group = input.dataset.group || '';
-    const lk = S.date + '|' + key;
-    // Flagging late while the box offers 10: the 10 was never given, so take it back.
-    if (input.dataset.offer) {
-      delete input.dataset.offer;
-      input.value = fmt(valueOf(key));
-    } else if (input.dataset.touched) {
-      commit(input);    // a grade typed but not saved yet goes in first, so Late can't write over it
+  /** A flag button on a student: sets that flag (keeping the note), or a tap on the one that's on clears it. */
+  function tapFlag(btn) {
+    const row = btn.closest('.row');
+    const s = who(row);
+    const fkey = 's|' + s.key;
+    const cur = flagOf(fkey);
+    const flag = cur.flag === btn.dataset.flag ? '' : btn.dataset.flag;
+    saveFlag(fkey, flag, cur.note, { section: s.section, student: s.student, table: s.table, group: s.group });
+    if (flag) setTimeout(() => { const n = row.querySelector('.note'); if (n && !n.hidden) n.focus(); }, 0);
+  }
+
+  function tapGroupFlag(btn) {
+    const gkey = btn.closest('[data-gpanel]').dataset.gpanel;
+    const cur = flagOf(gkey);
+    const flag = cur.flag === btn.dataset.gflag ? '' : btn.dataset.gflag;
+    saveFlag(gkey, flag, cur.note, splitGroupKey(gkey));
+  }
+
+  /** The note box under a flag: saved a moment after typing stops, and when the TA leaves it. */
+  function commitNote(input) {
+    clearTimeout(noteTimers.get(input));
+    const fkey = input.dataset.fkey;
+    const cur = flagOf(fkey);
+    if (!cur.flag) return;
+    let ctx;
+    if (fkey.startsWith('g|')) ctx = splitGroupKey(fkey);
+    else {
+      const s = who(input.closest('.row'));
+      ctx = { section: s.section, student: s.student, table: s.table, group: s.group };
     }
-    const oldMax = maxFor(key);
-    const known = S.grades[key];
-    delete S.conflicts[lk + '|late'];
-    S.pending[lk + '|late'] = {
-      kind: 'late', date: S.date, section, student, late, minutes: late ? minutes : '',
-      was: wasList(S.pending[lk + '|late'], known && known[5] ? lateKey(true, known[7]) : ''),
-      table, group, state: 'queued', since: Date.now()
-    };
-    savePending();
-    const newMax = maxFor(key);
-    const g = valueOf(key);
-    const empty = fmt(g) === '' && input.value.trim() === '';    // a typed grade that isn't valid isn't empty
-    const byLate = S.lateFilled[lk] !== undefined && fmt(g) !== '' && same(g, S.lateFilled[lk]);
-    let to = null;
-    if (empty) {
-      if (late && newMax !== null) to = newMax;
-    } else if (!late && byLate) {
-      to = '';
-    } else if (fmt(g) !== '' && newMax !== null && newMax !== oldMax) {
-      if (Number(g) > newMax || Number(g) === oldMax) to = newMax;
+    saveFlag(fkey, cur.flag, input.value, ctx);
+  }
+
+  /** All here: marks Here everyone in the group nobody has marked yet. It never changes a mark someone made. */
+  function allHere(btn) {
+    const tools = btn.closest('.gtools');
+    const byKey = new Map(studentsFor(S.view).map(s => [s.key, s]));
+    for (const key of JSON.parse(tools.dataset.keys)) {
+      const st = byKey.get(key);
+      if (!st || isMarked(key)) continue;
+      saveAtt({ key, section: S.view, student: st.name, table: st.table, group: st.group }, HERE);
     }
-    if (to !== null) {
-      input.value = fmt(to);
-      showInvalid(row, false);
-      queueSave({ date: S.date, section, student, grade: to, table, group });
-      if (late && (empty || byLate)) S.lateFilled[lk] = to;
-    }
-    paintRow(row);
-    refreshCounts();
-    flush();
+  }
+
+  function togglePanel(key) {
+    if (S.open.has(key)) S.open.delete(key); else S.open.add(key);
+    repaint(key);
   }
 
   function flush() {
     for (const [pk, p] of Object.entries(S.pending)) {
       if (inflight.size >= 4) break;
-      // One request per student at a time, so saves can't land out of order.
+      // One request per student and kind at a time, so saves can't land out of order.
       if (p.state !== 'queued' || inflight.has(pk)) continue;
       send(pk, p);
     }
     updateStatus();
   }
 
+  const BLANK_MARKS = () => ['', '', 0, '', '', false, 0, '', false, 0, ''];
+
   function send(pk, p) {
     const token = { p, sentAt: Date.now() };
     inflight.set(pk, token);
     p.state = 'saving';
     p.sentAt = token.sentAt;
-    const late = p.kind === 'late';
-    const who = { date: p.date, section: p.section, student: p.student, table: p.table, group: p.group, by: S.name,
-                  was: p.was };
-    const request = late
-      ? call('setLate', Object.assign({ late: p.late, minutes: p.minutes }, who))
-      : call('saveGrade', Object.assign({ grade: p.grade }, who));
+    const base = { date: p.date, section: p.section, table: p.table, group: p.group, by: S.name, was: p.was };
+    let request;
+    if (p.kind === 'att') request = call('saveAttendance', Object.assign({ student: p.student, att: p.att }, base));
+    else if (p.kind === 'late') request = call('setLate', Object.assign({ student: p.student, late: p.on, minutes: p.minutes }, base));
+    else if (p.kind === 'left') request = call('setLeft', Object.assign({ student: p.student, left: p.on, minutes: p.minutes }, base));
+    else if (p.key.startsWith('g|')) request = call('setGroupFlag', Object.assign({ flag: p.flag, note: p.note }, base));
+    else request = call('setFlag', Object.assign({ student: p.student, flag: p.flag, note: p.note }, base));
     request.then(res => {
       S.retryDelay = 0;
       // A refused save (res.conflict) answers with what the spreadsheet holds, so this shows the other TA's entry.
       if (p.date === S.date) {
-        const key = p.section + '|' + p.student;
-        const old = S.grades[key] || ['', '', 0, p.table, p.group, false, 0, ''];
-        S.grades[key] = late
-          ? [old[0], old[1], old[2], old[3], old[4], res.late, res.t, res.minutes || '']
-          : [res.grade, res.by, res.t, old[3], old[4], old[5] || false, old[6] || 0, old[7] || ''];
-      }
-      if (res.conflict) {
-        S.conflicts[pk] = { date: p.date, student: p.student, late, mine: late ? p.late : p.grade,
-                            theirs: late ? res.late : res.grade, by: res.byName || '', seen: false };
-      }
-      if (S.pending[pk] === p) {
-        delete S.pending[pk];
-        if (res.conflict && !late && p.date === S.date) {
-          const row = rowFor(p.section + '|' + p.student);
-          const box = row && row.querySelector('input.grade');
-          if (box) { box.value = fmt(valueOf(p.section + '|' + p.student)); showInvalid(row, false); }
+        if (p.kind === 'flag') {
+          if (res.flag) {
+            const extra = p.key.startsWith('g|') && S.flags[p.key] ? [S.flags[p.key][6] || ''] : [];
+            S.flags[p.key] = [res.flag, res.note || '', res.by || '', res.t || 0, p.table, p.group].concat(extra);
+          } else delete S.flags[p.key];
+          S.savedAt[p.key] = { t: res.t || 0 };
+        } else {
+          const m = (S.marks[p.key] || BLANK_MARKS()).slice();
+          if (!S.marks[p.key]) { m[3] = p.table; m[4] = p.group; }
+          if (p.kind === 'att') { m[0] = res.att; m[1] = res.by; m[2] = res.t; }
+          else { const i = TIMED_AT[p.kind]; m[i] = res.on; m[i + 1] = res.t; m[i + 2] = res.minutes || ''; }
+          S.marks[p.key] = m;
         }
       }
+      if (res.conflict) {
+        S.conflicts[pk] = { kind: p.kind, date: p.date, by: res.byName || '', seen: false,
+          student: p.key.startsWith('g|') ? groupName(p.table, p.group) : p.student,
+          mine: p.kind === 'att' ? p.att : '', theirs: p.kind === 'att' ? res.att : '' };
+      }
+      if (S.pending[pk] === p) delete S.pending[pk];
     }).catch(err => {
       // Ignore a failure from a request the watchdog already gave up on and resent.
       if (S.pending[pk] === p && inflight.get(pk) === token) {
@@ -1400,8 +1527,7 @@
       if (inflight.get(pk) === token) inflight.delete(pk);
       savePending();
       if (p.date === S.date) {
-        const row = rowFor(p.section + '|' + p.student);
-        if (row) paintRow(row);
+        repaint(p.key);
         refreshCounts();
       }
       flush();
@@ -1422,9 +1548,8 @@
   }
 
   // A request can vanish without an answer (a phone that slept mid-save). Don't wait on it forever.
-  // This walks the requests, not the pending list: when the TA changed the same student again meanwhile, the
-  // vanished request is no longer in the pending list, and its newer change waits behind it. Until Nov 13 that
-  // change waited forever (red banner, Retry did nothing) and only went out when the page was opened again.
+  // This walks the requests, not the pending list: when the TA changed the same thing again meanwhile, the
+  // vanished request is no longer in the pending list, and its newer change waits behind it.
   setInterval(() => {
     const now = Date.now();
     for (const [pk, token] of [...inflight]) {
@@ -1434,8 +1559,7 @@
       if (S.pending[pk] === p) {
         p.state = 'error';
         p.error = 'no answer from Google';
-        const row = p.date === S.date && rowFor(p.section + '|' + p.student);
-        if (row) paintRow(row);
+        if (p.date === S.date) repaint(p.key);
       }
       scheduleRetry();
     }
@@ -1460,7 +1584,7 @@
       const res = await call('getDay', date, S.loadedDate === date ? S.v : null);
       S.pollFails = 0;
       if (date === S.date) {
-        if (res.grades) merge(res);
+        if (res.marks) merge(res);
         else S.v = res.v;
       }
     } catch (e) {
@@ -1473,19 +1597,28 @@
   }
 
   function merge(res) {
+    const marks = res.marks || {}, flags = res.flags || {};
     // A poll that left before one of our saves landed shouldn't roll that save back.
-    for (const [k, g] of Object.entries(S.grades)) {
-      const r = res.grades[k];
+    for (const [k, g] of Object.entries(S.marks)) {
+      const r = marks[k];
       if (!r) {
-        if (g[2] || g[6]) res.grades[k] = g;
+        if (g[2] || g[6] || g[9]) marks[k] = g;
         continue;
       }
-      if (g[2] && (r[2] || 0) < g[2]) { r[0] = g[0]; r[1] = g[1]; r[2] = g[2]; }
-      if (g[6] && (r[6] || 0) < g[6]) { r[5] = g[5]; r[6] = g[6]; r[7] = g[7]; }
+      for (const [at, n] of [[0, 3], [5, 3], [8, 3]]) {
+        const t = at === 0 ? 2 : at + 1;
+        if (g[t] && (r[t] || 0) < g[t]) for (let i = at; i < at + n; i++) r[i] = g[i];
+      }
     }
-    const before = S.grades;
+    for (const [k, saved] of Object.entries(S.savedAt)) {
+      const r = flags[k], f = S.flags[k];
+      if (f && (!r || (r[3] || 0) < (f[3] || 0))) flags[k] = f;      // ours is newer than what the poll saw
+      else if (!f && r && (r[3] || 0) <= saved.t) delete flags[k];   // we cleared it after the poll's copy
+    }
+    const before = S.marks;
     const first = S.loadedDate !== S.date;
-    S.grades = res.grades;
+    S.marks = marks;
+    S.flags = flags;
     S.v = res.v;
     S.loadedDate = S.date;
     if (first) {
@@ -1500,25 +1633,20 @@
     els.main.querySelectorAll('.row').forEach(row => {
       const key = row.dataset.key;
       shownKeys.add(key);
-      const input = row.querySelector('input.grade');
-      const want = fmt(valueOf(key));
-      const b = before[key], a = S.grades[key];
-      const changed = (b ? fmt(b[0]) : '') !== (a ? fmt(a[0]) : '') || !!(b && b[5]) !== !!(a && a[5])
-        || (b && b[7] || '') !== (a && a[7] || '');
-      if (input !== document.activeElement && !row.classList.contains('invalid') && !same(input.value, want)) {
-        input.value = want;
-      }
-      if (changed && input !== document.activeElement) {
+      const b = before[key], a = S.marks[key];
+      const sig = m => m ? [m[0], !!m[5], m[7], !!m[8], m[10]].join('|') : '|false||false|';
+      if (sig(b) !== sig(a) && !row.contains(document.activeElement)) {
         row.classList.remove('flash');
         void row.offsetWidth;
         row.classList.add('flash');
       }
       paintRow(row);
     });
+    paintGroups();
     // Someone added a student who isn't on the roster: show them once nobody is mid-entry.
     const sec = S.view + '|';
-    if (Object.keys(S.grades).some(k => k.startsWith(sec) && !shownKeys.has(k) && !before[k]
-        && (fmt(S.grades[k][0]) !== '' || S.grades[k][5]))) {
+    if (Object.keys(S.marks).some(k => k.startsWith(sec) && !shownKeys.has(k) && !before[k]
+        && (S.marks[k][0] || S.marks[k][5] || S.marks[k][8]))) {
       S.needsRender = true;
       renderWhenIdle();
     }
@@ -1549,25 +1677,18 @@
 
   function setDate(date) {
     if (!date || date === S.date) return;
+    commitActive();
     S.date = date;
-    S.grades = {};
+    S.marks = {};
+    S.flags = {};
+    S.savedAt = {};
+    S.open.clear();
     S.v = null;
     S.loadedDate = null;
     renderTop();
     renderMain();
     updateStatus();
     poll();
-  }
-
-  function focusNext(input) {
-    const boxes = [...els.main.querySelectorAll('input.grade')];
-    const next = boxes[boxes.indexOf(input) + 1];
-    if (next) {
-      next.focus({ preventScroll: true });
-      next.closest('.row').scrollIntoView({ block: 'nearest', behavior: 'smooth' });
-    } else {
-      input.blur();
-    }
   }
 
   // ------------------------------------------------------------ events
@@ -1582,7 +1703,7 @@
   function jumpToTable(table) {
     let card = $('table-' + table);
     if (!card) {
-      // Hidden by the search box or the "only ungraded" filter; clear them.
+      // Hidden by the search box or the "only unmarked" filter; clear them.
       S.q = '';
       S.onlyMissing = false;
       renderSection(S.view);
@@ -1601,47 +1722,40 @@
   els.next.addEventListener('click', () => setDate(S.dates[S.dates.indexOf(S.date) + 1]));
 
   els.main.addEventListener('click', e => {
-    const lateBtn = e.target.closest('[data-late]');
-    if (lateBtn) { toggleLate(lateBtn); return; }
-    const absentBtn = e.target.closest('[data-absent]');
-    if (absentBtn) { toggleAbsent(absentBtn); return; }
-    const minBtn = e.target.closest('[data-mins]');
-    if (minBtn) { pickMinutes(minBtn); return; }
-    const jump = e.target.closest('[data-jump]');
-    if (jump) { jumpToTable(jump.dataset.jump); return; }
-    const card = e.target.closest('[data-go]');
+    const t = e.target;
+    const on = sel => t.closest(sel);
+    let b;
+    if ((b = on('[data-here]'))) { tapHere(b.closest('.row')); return; }
+    if ((b = on('[data-absent]'))) { tapAbsent(b.closest('.row')); return; }
+    if ((b = on('[data-late]'))) { toggleTimed(b.closest('.row'), 'late'); return; }
+    if ((b = on('[data-left]'))) { toggleTimed(b.closest('.row'), 'left'); return; }
+    if ((b = on('[data-mins]'))) { pickMinutes(b); return; }
+    if ((b = on('[data-more]'))) { togglePanel(b.closest('.row').dataset.key); return; }
+    if ((b = on('[data-flag]'))) { tapFlag(b); return; }
+    if ((b = on('[data-gmore]'))) { togglePanel(b.closest('.gtools').dataset.gkey); return; }
+    if ((b = on('[data-gflag]'))) { tapGroupFlag(b); return; }
+    if ((b = on('[data-allhere]'))) { allHere(b); return; }
+    if ((b = on('[data-jump]'))) { jumpToTable(b.dataset.jump); return; }
+    const card = on('[data-go]');
     if (!card) return;
-    const t = tally(card.dataset.go);
-    S.onlyMissing = t.graded < t.total;
+    const tl = tally(card.dataset.go);
+    S.onlyMissing = tl.marked < tl.total;
     setView(card.dataset.go);
   });
 
   els.main.addEventListener('keydown', e => {
-    // Some phone keyboards report the Enter/Next key only by its key code.
+    // Some phone keyboards report the Enter key only by its key code.
     if (e.key !== 'Enter' && e.keyCode !== 13) return;
-    const t = e.target;
-    if (t.classList.contains('grade')) {
+    if (e.target.classList.contains('note')) {
       e.preventDefault();
-      // Enter on a box nobody typed in means the faint 10, or a late student's max.
-      if (t.value.trim() === '' && !t.dataset.touched) {
-        const saved = fmt(valueOf(t.dataset.key));
-        if (saved !== '') { t.value = saved; focusNext(t); return; }   // someone else graded them meanwhile
-        const g = offerFor(t.dataset.key);
-        if (g === null) { setMsg(t.closest('.row'), 'Late: pick how late, or type the grade', 'note'); return; }
-        t.value = String(g);
-      }
-      if (commit(t)) focusNext(t);
-    } else if (t.classList.contains('fill-in')) {
-      e.preventDefault();
-      commitFill(t);
-      t.blur();
+      commitNote(e.target);
+      e.target.blur();
     }
   });
 
   els.main.addEventListener('change', e => {
     const t = e.target;
-    if (t.classList.contains('grade')) commit(t);
-    else if (t.classList.contains('fill-in')) commitFill(t);
+    if (t.classList.contains('note')) commitNote(t);
     else if (t.id === 'missing') { S.onlyMissing = t.checked; renderList(); }
     else if (t.id === 'myname') { S.name = t.value.trim(); store.set('name', S.name); }
   });
@@ -1652,88 +1766,20 @@
       S.q = t.value;
       clearTimeout(searchTimer);
       searchTimer = setTimeout(renderList, 120);
-    } else if (t.classList.contains('grade')) {
-      delete t.dataset.offer;
-      t.dataset.touched = '1';
-      const ok = parseGrade(t.value, capFor(t.dataset.key)) !== null;
-      showInvalid(t.closest('.row'), !ok);
+    } else if (t.classList.contains('note')) {
       // Save after a short pause too, in case the page is closed without leaving the box.
-      clearTimeout(idleTimers.get(t));
-      if (ok) idleTimers.set(t, setTimeout(() => commit(t), 1500));
+      clearTimeout(noteTimers.get(t));
+      noteTimers.set(t, setTimeout(() => commitNote(t), 1500));
     }
   });
 
-  // How a grade box got focus decides what it does. A tapped or clicked empty box fills in 10, and the 10
-  // is kept when the TA moves on, however they leave: iPhone number pads have no Enter key, so leaving
-  // is the only way to accept it there. A box reached with Enter, Next or Tab only shows a faint 10:
-  // Enter gives it, moving on leaves the box empty, so passing a student never grades them.
-  // Either way, a box never looks graded unless that grade is saved or on its way.
-  let lastPointer = { el: null, t: 0 };
-  document.addEventListener('pointerdown', e => { lastPointer = { el: e.target, t: Date.now() }; }, true);
-
-  function pointedAt(el) { return lastPointer.el === el && Date.now() - lastPointer.t < 3000; }
-
-  function selectAll(t) {
-    setTimeout(() => {
-      if (document.activeElement !== t) return;
-      try { t.setSelectionRange(0, t.value.length); } catch (err) { t.select(); }
-    }, 0);
-  }
-
-  function offer(t) {
-    const g = offerFor(t.dataset.key);
-    if (t.disabled || t.value !== '' || g === null) return;
-    t.value = String(g);
-    t.dataset.offer = '1';
-    selectAll(t);
-  }
-
-  /** The TA left a box that shows the offered 10: record it, unless that 10 no longer applies. */
-  function settleOffer(t) {
-    delete t.dataset.offer;
-    const key = t.dataset.key;
-    const row = t.closest('.row');
-    const p = lastPointer.el;
-    const toOwnButtons = p && p.closest && Date.now() - lastPointer.t < 3000
-      && !!p.closest('.late-btn, .late-pick, .absent-btn') && p.closest('.row') === row;
-    // Went straight to this student's Late, Absent or minutes buttons, or someone else flagged or graded them meanwhile.
-    if (toOwnButtons || !same(t.value, offerFor(key)) || fmt(valueOf(key)) !== '') {
-      t.value = fmt(valueOf(key));
-      showInvalid(row, false);
-      return;
-    }
-    commit(t);
-  }
-
-  /** Save whatever the box being edited shows before the page is hidden or closed. */
+  /** Save the note being typed before the page is hidden or closed. */
   function commitActive() {
     const a = document.activeElement;
-    if (!a || !a.classList || !a.classList.contains('grade') || !els.main.contains(a)) return;
-    if (a.dataset.offer) settleOffer(a);
-    else if (a.dataset.touched) commit(a);
+    if (a && a.classList && a.classList.contains('note') && els.main.contains(a)) commitNote(a);
   }
 
-  els.main.addEventListener('focusin', e => {
-    const t = e.target;
-    if (!t.classList.contains('grade') && !t.classList.contains('fill-in')) return;
-    delete t.dataset.touched;
-    if (t.classList.contains('grade') && pointedAt(t)) offer(t);
-    selectAll(t);
-  });
-
-  els.main.addEventListener('click', e => {
-    const t = e.target;
-    if (!t.classList || !t.classList.contains('grade') || t !== document.activeElement) return;
-    // Tapping the box you're already on (say, after Next on an iPhone) fills in the 10 as well.
-    if (t.dataset.offer) selectAll(t);
-    else if (!t.dataset.touched) offer(t);
-  });
-
-  els.main.addEventListener('focusout', e => {
-    const t = e.target;
-    if (t.dataset && t.dataset.offer) settleOffer(t);
-    setTimeout(renderWhenIdle, 60);
-  });
+  els.main.addEventListener('focusout', () => setTimeout(renderWhenIdle, 60));
 
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) { commitActive(); savePending(); }
@@ -1749,8 +1795,8 @@
       updateStatus();
     } else retryNow();
   });
-  // Closing or leaving the page with grades still unsaved asks first. (iPhones never show this prompt,
-  // which is why unsaved grades are also kept on the device and sent the next time the page opens.)
+  // Closing or leaving the page with changes still unsaved asks first. (iPhones never show this prompt,
+  // which is why unsaved changes are also kept on the device and sent the next time the page opens.)
   window.addEventListener('beforeunload', e => {
     commitActive();
     if (Object.keys(S.pending).length) { e.preventDefault(); e.returnValue = ''; }
