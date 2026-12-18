@@ -780,9 +780,14 @@
     return S.tas[WEEKDAYS[parseIso(S.date).getDay()] + '|' + sec] || null;
   }
 
+  /** The TA at a table: the roster's TA for that table (4 or a named table like 20a), else a numbered block around it. */
   function taFor(sec, table) {
     const slot = slotFor(sec);
-    const block = slot && slot.blocks.find(([lo, hi]) => table >= lo && table <= hi);
+    if (!slot) return '';
+    if (slot.tables && slot.tables[table]) return slot.tables[table];
+    if (typeof table !== 'number') return '';
+    const block = slot.blocks.find(([lo, hi]) =>
+      typeof lo === 'number' && typeof hi === 'number' && table >= lo && table <= hi);
     return block ? block[2] : '';
   }
 
@@ -1011,9 +1016,11 @@
   function taLine(sec) {
     const slot = slotFor(sec);
     if (!slot) return null;
-    const chips = slot.blocks.map(([lo, hi, ta]) =>
-      h('button', { type: 'button', class: 'ta-chip', 'data-jump': lo, title: `Jump to ${ta}'s tables (${lo}–${hi})` },
-        h('b', {}, ta), ` Tables ${lo}–${hi}`));
+    const chips = slot.blocks.map(([lo, hi, ta]) => {
+      const which = lo === hi ? 'Table ' + lo : `Tables ${lo}–${hi}`;
+      return h('button', { type: 'button', class: 'ta-chip', 'data-jump': lo, title: `Jump to ${ta}'s tables (${which})` },
+        h('b', {}, ta), ' ' + which);
+    });
     if (slot.lead) chips.push(h('span', { class: 'ta-chip role' }, h('b', {}, slot.lead), ' Lead'));
     if (slot.support) chips.push(h('span', { class: 'ta-chip role' }, h('b', {}, slot.support), ' Support'));
     return h('div', { class: 'ta-line' }, ...chips);
@@ -1253,17 +1260,22 @@
   }
 
   function addStudentForm(sec) {
-    const maxTable = Math.max(17, ...S.roster[sec].map(r => Number(r[1]) || 0));
+    // Table 1 up to the highest numbered table (at least 17), then the section's named tables (20a, 20b, …).
+    const seated = S.roster[sec].map(r => r[1]);
+    const maxTable = Math.max(17, ...seated.filter(t => typeof t === 'number' && t > 0));
+    const tables = Array.from({ length: maxTable }, (_, i) => i + 1);
+    for (const t of seated) if (typeof t === 'string' && t !== '' && !tables.includes(t)) tables.push(t);
+    tables.sort(cmpTable);
     const name = h('input', { type: 'text', placeholder: 'Last, First', maxlength: '80', autocomplete: 'off', 'aria-label': 'Student name' });
     const table = h('select', { 'aria-label': 'Table' },
-      ...Array.from({ length: maxTable }, (_, i) => h('option', { value: i + 1 }, 'Table ' + (i + 1))));
+      ...tables.map(t => h('option', { value: t }, 'Table ' + t)));
     const form = h('form', { class: 'add-form' }, name, table, h('button', { type: 'submit', class: 'btn' }, 'Add'));
     form.addEventListener('submit', e => {
       e.preventDefault();
       const n = name.value.replace(/[|]/g, ' ').replace(/\s+/g, ' ').trim();
       if (!n) { name.focus(); return; }
       const k = S.date + '|' + sec;
-      (S.added[k] = S.added[k] || []).push({ name: n, table: Number(table.value) });
+      (S.added[k] = S.added[k] || []).push({ name: n, table: normTable(table.value) });
       name.value = '';
       S.q = '';
       S.onlyMissing = false;

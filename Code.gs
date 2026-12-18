@@ -433,6 +433,7 @@ function writeFlag_(p, target, flag, place) {
     } else {
       var at = rows.length ? rows[0].row : Math.max(sheet.getLastRow(), 1) + 1;
       sheet.getRange(at, 1).setNumberFormat('@');     // keep "Fri 9/11" as text, not a date
+      keepTablesText_(sheet, at, 3, [place.table]);
       sheet.getRange(at, 1, 1, FLAGS_HEADER.length).setValues([[label, section, place.table, place.group, flag,
         safeText_(students), safeText_(note), safeText_(who), now]]);
     }
@@ -491,8 +492,8 @@ function tasFromRoster_() {
     var bySection = {};
     for (var i = 1; i < values.length; i++) {
       var section = normSection_(values[i][sectionCol]);
-      var table = Number(values[i][tableCol]);
-      if (!section || !table) continue;
+      var table = tableCol < 0 ? '' : tableValue_(values[i][tableCol]);    // 4, or a named table like "20a"
+      if (!section || table === '' || table === 0) continue;
       var slot = bySection[section] = bySection[section] || { tables: {}, lead: '', support: '' };
       var ta = String(values[i][taCol]).trim();
       if (ta) slot.tables[table] = ta;
@@ -501,13 +502,15 @@ function tasFromRoster_() {
     }
     Object.keys(bySection).forEach(function (section) {
       var slot = bySection[section];
-      var blocks = [];    // runs of consecutive tables with the same TA
-      Object.keys(slot.tables).map(Number).sort(function (a, b) { return a - b; }).forEach(function (t) {
+      // Runs of neighboring tables (in table order: 1, 2, … 19, then 20a, 20b, …) with the same TA. A run never
+      // crosses from numbered tables to named ones, so named tables get blocks of their own ("Tables 20a–24a").
+      var blocks = [];
+      Object.keys(slot.tables).map(tableValue_).sort(cmpTable_).forEach(function (t) {
         var run = blocks[blocks.length - 1];
-        if (run && run[2] === slot.tables[t]) run[1] = t;
+        if (run && run[2] === slot.tables[t] && typeof run[1] === typeof t) run[1] = t;
         else blocks.push([t, t, slot.tables[t]]);
       });
-      out[day + '|' + section] = { blocks: blocks, lead: slot.lead, support: slot.support };
+      out[day + '|' + section] = { blocks: blocks, tables: slot.tables, lead: slot.lead, support: slot.support };
     });
   });
   return out;
@@ -1407,6 +1410,7 @@ function dayTab_(ss, date) {
   sheet = ss.insertSheet(name, 0);
   sheet.getRange(1, 1, 1, DAY_HEADER.length).setValues([DAY_HEADER])
     .setFontWeight('bold').setBackground('#e8edf2');
+  keepTablesText_(sheet, 2, 2, rows.map(function (r) { return r[1]; }));
   if (rows.length) sheet.getRange(2, 1, rows.length, DAY_HEADER.length).setValues(rows);
   sheet.setFrozenRows(1);
   [80, 55, 55, 220, 85, 200, 130, 55, 130, 95, 80, 130, 100].forEach(function (w, i) { sheet.setColumnWidth(i + 1, w); });
@@ -1550,6 +1554,7 @@ function findRow_(sheet, section, student, p) {
   }
   var table = tableValue_(p.table);
   var group = String(p.group || '').trim().slice(0, 2).toUpperCase();
+  keepTablesText_(sheet, last + 1, 2, [table]);
   sheet.getRange(last + 1, 1, 1, 4).setValues([[section, table, group, safeText_(student)]]);
   return { row: last + 1, table: table, group: group,
            values: [section, table, group, student].concat(DAY_HEADER.slice(4).map(function () { return ''; })) };
@@ -1662,6 +1667,26 @@ function tableValue_(v) {
   if (s === '') return '';
   var n = Number(s);
   return isFinite(n) ? n : s;
+}
+
+/** Table order: numbered tables first, by number, then named ones (20a, 20b, 21a, …). Index.html's cmpTable matches. */
+function cmpTable_(a, b) {
+  var fa = typeof a === 'number', fb = typeof b === 'number';
+  if (fa && fb) return a - b;
+  if (fa !== fb) return fa ? -1 : 1;
+  return String(a).localeCompare(String(b));
+}
+
+/**
+ * Named tables ("20a") go in as plain text, so the Sheet can't read one as a time or a date. Numbered tables stay
+ * numbers. tables[i] is the table in row firstRow + i of column col; call this before writing the values.
+ */
+function keepTablesText_(sheet, firstRow, col, tables) {
+  var cells = [];
+  tables.forEach(function (t, i) {
+    if (typeof t === 'string' && t !== '') cells.push(sheet.getRange(firstRow + i, col).getA1Notation());
+  });
+  if (cells.length) sheet.getRangeList(cells).setNumberFormat('@');
 }
 
 /**

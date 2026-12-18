@@ -54,6 +54,10 @@ Your settings used to be at the top of Code.gs. Move them before you paste the n
   (as that day's tab saved it), and a group flag raised or edited later names the students who were in the group
   then. Each student's own marks were always kept under their name; nothing in your spreadsheet needs fixing. Update
   Code.gs and Index.html as above.
+- **Tables can have names, like 20a.** In a room whose tables are labeled 20a, 20b, 21a and so on, the TA who covers
+  them now shows on those tables and in the line of TAs at the top ("Tables 20a–22a"; tapping it jumps there), and the
+  **Student not on this list** form offers them (it listed numbered tables only). The spreadsheet keeps those names as
+  plain text, so Google can't read one as a time. Numbered tables work as before. Update Code.gs and Index.html as above.
 
 **December 15, 2026**
 
