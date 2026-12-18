@@ -374,11 +374,33 @@ function setGroupFlag(p) {
   if (table === '') throw new Error('Missing table.');
   var group = String(p.group || '').trim().slice(0, 2).toUpperCase();
   var flag = checkFlag_(p.flag, GROUP_FLAGS);
-  var names = (rosterData_()[section] || []).filter(function (r) {
-    return String(r[1]) === String(table) && r[2] === group;
-  }).map(function (r) { return r[0]; });
+  var names = groupMembers_(p.date, section, table, group);
   return writeFlag_(p, { section: section, table: table, groupLetter: group, group: true, names: names }, flag,
                     { table: table, group: group });
+}
+
+/**
+ * Who was in a group on a class day. For a day that's over, that day's tab says: it keeps where everyone sat that
+ * day, so a flag raised or edited after a regroup still names the students who were in the group then (the app
+ * draws old days the same way). Otherwise, or when that tab doesn't have the group, the Roster tab.
+ */
+function groupMembers_(date, section, table, group) {
+  var sheet = isPast_(date) ? SpreadsheetApp.getActive().getSheetByName(tabName_(date)) : null;
+  if (sheet && sheet.getLastRow() >= 2) {
+    var names = sheet.getRange(2, 1, sheet.getLastRow() - 1, 4).getValues().filter(function (r) {
+      return normSection_(r[0]) === section && String(tableValue_(r[1])) === String(table) &&
+        String(r[2]).trim().toUpperCase() === group;
+    }).map(function (r) { return String(r[3]).replace(/^'/, '').trim(); }).filter(Boolean);
+    if (names.length) return names;
+  }
+  return (rosterData_()[section] || []).filter(function (r) {
+    return String(r[1]) === String(table) && r[2] === group;
+  }).map(function (r) { return r[0]; });
+}
+
+/** True for a class day ("2026-09-11") before today, in the script's time zone. */
+function isPast_(date) {
+  return String(date) < Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd');
 }
 
 function writeFlag_(p, target, flag, place) {

@@ -46,6 +46,15 @@ Your settings used to be at the top of Code.gs. Move them before you paste the n
 
 ## What's changed
 
+**December 18, 2026**
+
+- **Past days keep their own seating.** After you move students to new tables, the app drew every earlier day in the
+  new seating too, so a past day showed people at tables they hadn't sat at yet, and a past group flag sat over
+  whoever is in that group now. Now a day that's over shows each student at the table and group they had that day
+  (as that day's tab saved it), and a group flag raised or edited later names the students who were in the group
+  then. Each student's own marks were always kept under their name; nothing in your spreadsheet needs fixing. Update
+  Code.gs and Index.html as above.
+
 **December 15, 2026**
 
 - **The app takes attendance now, not grades.** TAs mark each student **Here** or **Absent**: **All here** marks a

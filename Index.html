@@ -786,9 +786,19 @@
     return block ? block[2] : '';
   }
 
-  /** Roster students plus anyone marked or flagged who isn't on the roster (walk-ins, section switchers). */
+  /**
+   * Roster students plus anyone marked or flagged who isn't on the roster (walk-ins, section switchers).
+   * A day that's over is drawn the way its tab in the spreadsheet saved it: each student at the table and group they
+   * had that day. Drawn from today's Roster tab instead, a regroup put everyone at their new tables on every old day,
+   * and an old group flag over whoever sits in that group now. Today and later days follow the Roster tab.
+   */
   function studentsFor(sec) {
-    const list = (S.roster[sec] || []).map(([name, table, group]) => ({ key: sec + '|' + name, name, table, group }));
+    const past = S.date < iso(new Date());
+    const list = (S.roster[sec] || []).map(([name, table, group]) => {
+      const key = sec + '|' + name;
+      const m = past ? S.marks[key] : null;    // every student on that day's tab has an entry, marked or not
+      return m ? { key, name, table: normTable(m[3]), group: String(m[4] || '').toUpperCase() } : { key, name, table, group };
+    });
     const seen = new Set(list.map(s => s.key));
     const extra = (name, table, group) => {
       const key = sec + '|' + name;
