@@ -50,6 +50,7 @@ var LOG_HEADER = ['When', 'Class day', 'Section', 'Student', 'Before', 'After', 
 var CONFLICT_TAB = 'Not saved';   // saves refused because someone else changed that student first
 var CONFLICT_HEADER = ['When', 'Class day', 'Section', 'Student', 'Kept', 'Kept (entered by)', 'Not saved',
                        'Not saved (from)'];
+var BATCH_MAX = 100;          // changes in one saveChanges request (the app sends at most 40)
 var DAY_CACHE_SECONDS = 20;    // edits made directly in the sheet reach the app within this long
 var ROSTER_CACHE_SECONDS = 60;
 var ACCESS_CACHE_SECONDS = 60; // a change to the TA access tab takes effect within this long
@@ -235,10 +236,32 @@ function rosterData_() {
 function getDay(date, knownVersion) {
   requireTa_();
   checkDate_(date);
+  // Most polls: nothing changed since this device's copy, so don't unpack the day at all.
+  if (knownVersion && CacheService.getScriptCache().get(cacheKeys_(date)[0]) === knownVersion) return { v: knownVersion };
   var state = dayState_(date);
   if (knownVersion && knownVersion === state.v) return { v: state.v };
   var d = JSON.parse(state.d);
   return { v: state.v, marks: d.m, flags: d.f };
+}
+
+/**
+ * Saves changes from the app: list = [{kind, ...}], where kind is 'att' (Here or Absent), 'late', 'left', 'flag' (one
+ * student) or 'gflag' (a whole group), and the rest is what the single call for that kind takes (saveAttendance,
+ * setLate, setLeft, setFlag, setGroupFlag, below). The app sends everything it has waiting in one request, so a
+ * group's All here is one request, not one per student. Every save waits its turn for the one lock, and with 16 people
+ * marking at the start of class, one request per student would queue up for minutes. A request takes the lock once,
+ * reads the day tab once, and writes the Change log, the flush and the cache once for all its changes.
+ *
+ * Answers one result per change, in order: what the single call would answer, or {error} for a change that couldn't
+ * be saved (the others still are).
+ */
+function saveChanges(list) {
+  requireTa_();
+  if (!Array.isArray(list)) throw new Error('Nothing to save.');
+  if (list.length > BATCH_MAX) {
+    throw new Error('Too many changes in one request: ' + list.length + ' (at most ' + BATCH_MAX + ').');
+  }
+  return runChanges_(list, false);
 }
 
 /**
@@ -249,38 +272,13 @@ function getDay(date, knownVersion) {
  * first: theirs stays, this one isn't written, and the answer says so (conflict: true) and carries theirs. So a
  * save that sat on a phone without a connection can't land later on top of what another TA entered in the
  * meantime (this happened to grades on Fri 11/13). A TA's own earlier mark never blocks them.
+ *
+ * The app sends its changes through saveChanges now; this and the other single calls stay for a page that was
+ * already open when a new version went live.
  */
 function saveAttendance(p) {
   requireTa_();
-  checkDate_(p.date);
-  var section = checkSection_(p.section);
-  var student = checkStudent_(p.student);
-  var att = parseAttendance_(p.att);
-  var who = currentEmail_() || String(p.by || '').trim().slice(0, 60);
-
-  var lock = LockService.getScriptLock();
-  lock.waitLock(20000);
-  try {
-    var ss = SpreadsheetApp.getActive();
-    var sheet = dayTab_(ss, p.date);
-    var at = findRow_(sheet, section, student, p);
-    var now = new Date();
-    var current = attendanceValue_(at.values[4]);
-    var lastBy = String(at.values[5] || '');
-    if (beatenTo_(current, att, p.was, lastBy, who)) {
-      logConflict_(ss, now, p.date, section, student, current, lastBy, att, who);
-      return { att: current, by: lastBy, t: timeValue_(at.values[6]), conflict: true, byName: taName_(lastBy) };
-    }
-    sheet.getRange(at.row, 5, 1, 3).setValues([[att, safeText_(who), now]]);
-    if (current !== att) logChange_(ss, now, p.date, section, student, current, att, who);
-    SpreadsheetApp.flush();
-    var entry = markEntry_(at.values, at.table, at.group);
-    entry[0] = att; entry[1] = who; entry[2] = now.getTime();
-    updateDayCache_(p.date, 'm', section + '|' + student, entry);
-    return { att: att, by: who, t: now.getTime() };
-  } finally {
-    lock.releaseLock();
-  }
+  return runChanges_([withKind_(p, 'att')], true)[0];
 }
 
 /**
@@ -288,12 +286,14 @@ function saveAttendance(p) {
  * The flag shows in the day tab's Late column, and how late (1–5, 6–10, … 26+) in its Minutes late column.
  */
 function setLate(p) {
-  return setTimed_(p, TIMED.late, p.late === true);
+  requireTa_();
+  return runChanges_([withKind_(p, 'late')], true)[0];
 }
 
 /** The same for leaving early: p = {date, section, student, left, minutes, was, ...}; Left early / Minutes early. */
 function setLeft(p) {
-  return setTimed_(p, TIMED.left, p.left === true);
+  requireTa_();
+  return runChanges_([withKind_(p, 'left')], true)[0];
 }
 
 // The two flags that carry minutes: where each lives on a day tab, and how the Change log words it.
@@ -302,49 +302,122 @@ var TIMED = {
   left: { col: 11, mark: LEFT_MARK, on: 'left early', off: 'didn\'t leave early' }
 };
 
+function withKind_(p, kind) {
+  var o = {};
+  Object.keys(p || {}).forEach(function (k) { o[k] = p[k]; });
+  o.kind = kind;
+  return o;
+}
+
+/**
+ * Applies changes, holding the lock the whole time. A single call (one of the old one-change functions) throws when
+ * its change can't be saved, as it always has; saveChanges answers {error} for that change and saves the rest.
+ */
+function runChanges_(list, single) {
+  var who = currentEmail_();
+  var lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    // The open request: the tabs it has read, and what it still has to write once its changes are done.
+    var b = { ss: SpreadsheetApp.getActive(), who: who, days: {}, log: [], conflicts: [], cache: {} };
+    var out = [];
+    try {
+      list.forEach(function (p) {
+        if (single) {
+          out.push(applyChange_(b, p));
+          return;
+        }
+        try {
+          out.push(applyChange_(b, p));
+        } catch (e) {
+          out.push({ error: String(e && e.message ? e.message : e) });
+        }
+      });
+    } finally {
+      finishChanges_(b);
+    }
+    return out;
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/** One change. Writes the day tab or the Flags tab; the Change log, the Not saved tab and the cache wait for finishChanges_. */
+function applyChange_(b, p) {
+  if (!p || typeof p !== 'object') throw new Error('Not a change.');
+  checkDate_(p.date);
+  var section = checkSection_(p.section);
+  var who = b.who || String(p.by || '').trim().slice(0, 60);
+  if (p.kind === 'att') return markChange_(b, p, section, who);
+  if (p.kind === 'late') return timedChange_(b, p, section, who, TIMED.late, p.late === true);
+  if (p.kind === 'left') return timedChange_(b, p, section, who, TIMED.left, p.left === true);
+  if (p.kind === 'flag') {
+    var student = checkStudent_(p.student);
+    var flag = checkFlag_(p.flag, STUDENT_FLAGS);
+    var place = { table: tableValue_(p.table), group: String(p.group || '').trim().slice(0, 2).toUpperCase() };
+    return flagChange_(b, p, who, { section: section, student: student, group: false }, flag, place);
+  }
+  if (p.kind === 'gflag') {
+    var table = tableValue_(p.table);
+    if (table === '') throw new Error('Missing table.');
+    var group = String(p.group || '').trim().slice(0, 2).toUpperCase();
+    var groupFlag = checkFlag_(p.flag, GROUP_FLAGS);
+    var names = groupMembers_(p.date, section, table, group);
+    return flagChange_(b, p, who, { section: section, table: table, groupLetter: group, group: true, names: names },
+                       groupFlag, { table: table, group: group });
+  }
+  throw new Error('Unknown kind of change: ' + p.kind);
+}
+
+/** Here, Absent, or '' (cleared). See saveAttendance for p.was. */
+function markChange_(b, p, section, who) {
+  var student = checkStudent_(p.student);
+  var att = parseAttendance_(p.att);
+  var at = dayRow_(b, p.date, section, student, p);
+  var now = new Date();
+  var current = attendanceValue_(at.values[4]);
+  var lastBy = String(at.values[5] || '');
+  if (beatenTo_(current, att, p.was, lastBy, who)) {
+    b.conflicts.push([now, p.date, section, student, current, lastBy, att, who]);
+    return { att: current, by: lastBy, t: timeValue_(at.values[6]), conflict: true, byName: taName_(lastBy) };
+  }
+  writeCells_(at, 5, [att, safeText_(who), now]);
+  if (current !== att) b.log.push([now, p.date, section, student, current, att, who]);
+  var entry = markEntry_(at.values, at.table, at.group);
+  entry[1] = who;
+  cacheChange_(b, p.date, 'm', section + '|' + student, entry);
+  return { att: att, by: who, t: now.getTime() };
+}
+
 /**
  * Late and Left early work alike. p.was works the way it does for saveAttendance, as timedKey_ strings: a flag
  * someone else changed first is kept. (The day tab doesn't record who set it, so a TA's own earlier change gets
  * no exception here.)
  */
-function setTimed_(p, kind, on) {
-  requireTa_();
-  checkDate_(p.date);
-  var section = checkSection_(p.section);
+function timedChange_(b, p, section, who, kind, on) {
   var student = checkStudent_(p.student);
   var minutes = on ? minuteStep_(p.minutes) : '';
-  var who = currentEmail_() || String(p.by || '').trim().slice(0, 60);
   var c = kind.col - 1;     // its first column, counted from 0
-
-  var lock = LockService.getScriptLock();
-  lock.waitLock(20000);
-  try {
-    var ss = SpreadsheetApp.getActive();
-    var sheet = dayTab_(ss, p.date);
-    ensureColumns_(sheet);
-    var at = findRow_(sheet, section, student, p);
-    var wasOn = isMark_(at.values[c], kind.mark), wasMinutes = minuteStep_(at.values[c + 2]);
-    var before = timedText_(kind, wasOn, wasMinutes);
-    var after = timedText_(kind, on, minutes);
-    var now = new Date();
-    if (Array.isArray(p.was) && timedKey_(wasOn, wasMinutes) !== timedKey_(on, minutes) &&
-        p.was.slice(0, 20).map(String).indexOf(timedKey_(wasOn, wasMinutes)) < 0) {
-      logConflict_(ss, now, p.date, section, student, before, '', after, who);
-      return { on: wasOn, minutes: wasMinutes, t: timeValue_(at.values[c + 1]), conflict: true, byName: '' };
-    }
-    // The time is kept even when the flag is cleared, so the newest change always wins in the app.
-    sheet.getRange(at.row, kind.col + 2).setNumberFormat('@');    // plain text, so "1–5" can't turn into a date
-    sheet.getRange(at.row, kind.col, 1, 3).setValues([[on ? kind.mark : '', now, minutesCell_(minutes)]]);
-    if (before !== after) logChange_(ss, now, p.date, section, student, before, after, who);
-    SpreadsheetApp.flush();
-    var entry = markEntry_(at.values, at.table, at.group);
-    var e = kind === TIMED.late ? 5 : 8;
-    entry[e] = on; entry[e + 1] = now.getTime(); entry[e + 2] = minutes;
-    updateDayCache_(p.date, 'm', section + '|' + student, entry);
-    return { on: on, minutes: minutes, t: now.getTime() };
-  } finally {
-    lock.releaseLock();
+  var at = dayRow_(b, p.date, section, student, p);
+  if (!at.day.columnsChecked) {
+    ensureColumns_(at.sheet);
+    at.day.columnsChecked = true;
   }
+  var wasOn = isMark_(at.values[c], kind.mark), wasMinutes = minuteStep_(at.values[c + 2]);
+  var before = timedText_(kind, wasOn, wasMinutes);
+  var after = timedText_(kind, on, minutes);
+  var now = new Date();
+  if (Array.isArray(p.was) && timedKey_(wasOn, wasMinutes) !== timedKey_(on, minutes) &&
+      p.was.slice(0, 20).map(String).indexOf(timedKey_(wasOn, wasMinutes)) < 0) {
+    b.conflicts.push([now, p.date, section, student, before, '', after, who]);
+    return { on: wasOn, minutes: wasMinutes, t: timeValue_(at.values[c + 1]), conflict: true, byName: '' };
+  }
+  // The time is kept even when the flag is cleared, so the newest change always wins in the app.
+  at.sheet.getRange(at.row, kind.col + 2).setNumberFormat('@');    // plain text, so "1–5" can't turn into a date
+  writeCells_(at, kind.col, [on ? kind.mark : '', now, minutesCell_(minutes)]);
+  if (before !== after) b.log.push([now, p.date, section, student, before, after, who]);
+  cacheChange_(b, p.date, 'm', section + '|' + student, markEntry_(at.values, at.table, at.group));
+  return { on: on, minutes: minutes, t: now.getTime() };
 }
 
 /**
@@ -354,12 +427,7 @@ function setTimed_(p, kind, on) {
  */
 function setFlag(p) {
   requireTa_();
-  checkDate_(p.date);
-  var section = checkSection_(p.section);
-  var student = checkStudent_(p.student);
-  var flag = checkFlag_(p.flag, STUDENT_FLAGS);
-  var place = { table: tableValue_(p.table), group: String(p.group || '').trim().slice(0, 2).toUpperCase() };
-  return writeFlag_(p, { section: section, student: student, group: false }, flag, place);
+  return runChanges_([withKind_(p, 'flag')], true)[0];
 }
 
 /**
@@ -368,15 +436,7 @@ function setFlag(p) {
  */
 function setGroupFlag(p) {
   requireTa_();
-  checkDate_(p.date);
-  var section = checkSection_(p.section);
-  var table = tableValue_(p.table);
-  if (table === '') throw new Error('Missing table.');
-  var group = String(p.group || '').trim().slice(0, 2).toUpperCase();
-  var flag = checkFlag_(p.flag, GROUP_FLAGS);
-  var names = groupMembers_(p.date, section, table, group);
-  return writeFlag_(p, { section: section, table: table, groupLetter: group, group: true, names: names }, flag,
-                    { table: table, group: group });
+  return runChanges_([withKind_(p, 'gflag')], true)[0];
 }
 
 /**
@@ -403,50 +463,41 @@ function isPast_(date) {
   return String(date) < Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd');
 }
 
-function writeFlag_(p, target, flag, place) {
+function flagChange_(b, p, who, target, flag, place) {
   var note = flag ? cleanNote_(p.note) : '';
-  var who = currentEmail_() || String(p.by || '').trim().slice(0, 60);
   var label = tabName_(p.date);
   var section = target.section;
   var name = target.group ? groupName_(place.table, place.group) : target.student;
   var key = target.group ? groupKey_(section, place.table, place.group) : 's|' + section + '|' + target.student;
 
-  var lock = LockService.getScriptLock();
-  lock.waitLock(20000);
-  try {
-    var ss = SpreadsheetApp.getActive();
-    var sheet = flagsTab_(ss);
-    var rows = flagRows_(sheet).filter(function (f) {
-      return f.day === label && f.section === section && f.isGroup === target.group &&
-        (target.group ? String(f.table) === String(place.table) && f.group === place.group : f.student === target.student);
-    });
-    var cur = rows[0] || { flag: '', note: '', by: '', when: 0 };
-    var now = new Date();
-    if (Array.isArray(p.was) && cur.flag !== flag && p.was.slice(0, 20).map(String).indexOf(cur.flag) < 0 &&
-        (!cur.by || normEmail_(cur.by) !== normEmail_(who))) {
-      logConflict_(ss, now, p.date, section, name, flagText_(cur.flag, cur.note), cur.by, flagText_(flag, note), who);
-      return { flag: cur.flag, note: cur.note, by: cur.by, t: cur.when, conflict: true, byName: taName_(cur.by) };
-    }
-    var students = target.group ? target.names.join('; ') : target.student;
-    if (!flag) {
-      rows.slice().reverse().forEach(function (f) { sheet.deleteRow(f.row); });   // bottom first, so rows don't shift
-    } else {
-      var at = rows.length ? rows[0].row : Math.max(sheet.getLastRow(), 1) + 1;
-      sheet.getRange(at, 1).setNumberFormat('@');     // keep "Fri 9/11" as text, not a date
-      keepTablesText_(sheet, at, 3, [place.table]);
-      sheet.getRange(at, 1, 1, FLAGS_HEADER.length).setValues([[label, section, place.table, place.group, flag,
-        safeText_(students), safeText_(note), safeText_(who), now]]);
-    }
-    var before = flagText_(cur.flag, cur.note), after = flagText_(flag, note);
-    if (before !== after) logChange_(ss, now, p.date, section, name, before, after, who);
-    SpreadsheetApp.flush();
-    updateDayCache_(p.date, 'f', key, flag
-      ? [flag, note, who, now.getTime(), place.table, place.group].concat(target.group ? [students] : [])
-      : null);
-    return { flag: flag, note: note, by: who, t: now.getTime() };
-  } finally {
-    lock.releaseLock();
+  var sheet = flagsTab_(b.ss);
+  var rows = flagRows_(sheet).filter(function (f) {
+    return f.day === label && f.section === section && f.isGroup === target.group &&
+      (target.group ? String(f.table) === String(place.table) && f.group === place.group : f.student === target.student);
+  });
+  var cur = rows[0] || { flag: '', note: '', by: '', when: 0 };
+  var now = new Date();
+  if (Array.isArray(p.was) && cur.flag !== flag && p.was.slice(0, 20).map(String).indexOf(cur.flag) < 0 &&
+      (!cur.by || normEmail_(cur.by) !== normEmail_(who))) {
+    b.conflicts.push([now, p.date, section, name, flagText_(cur.flag, cur.note), cur.by, flagText_(flag, note), who]);
+    return { flag: cur.flag, note: cur.note, by: cur.by, t: cur.when, conflict: true, byName: taName_(cur.by) };
   }
+  var students = target.group ? target.names.join('; ') : target.student;
+  if (!flag) {
+    rows.slice().reverse().forEach(function (f) { sheet.deleteRow(f.row); });   // bottom first, so rows don't shift
+  } else {
+    var at = rows.length ? rows[0].row : Math.max(sheet.getLastRow(), 1) + 1;
+    sheet.getRange(at, 1).setNumberFormat('@');     // keep "Fri 9/11" as text, not a date
+    keepTablesText_(sheet, at, 3, [place.table]);
+    sheet.getRange(at, 1, 1, FLAGS_HEADER.length).setValues([[label, section, place.table, place.group, flag,
+      safeText_(students), safeText_(note), safeText_(who), now]]);
+  }
+  var before = flagText_(cur.flag, cur.note), after = flagText_(flag, note);
+  if (before !== after) b.log.push([now, p.date, section, name, before, after, who]);
+  cacheChange_(b, p.date, 'f', key, flag
+    ? [flag, note, who, now.getTime(), place.table, place.group].concat(target.group ? [students] : [])
+    : null);
+  return { flag: flag, note: note, by: who, t: now.getTime() };
 }
 
 /**
@@ -1343,21 +1394,60 @@ function showAccessLog() {
 function dayState_(date) {
   var cache = CacheService.getScriptCache();
   var keys = cacheKeys_(date);
-  var got = cache.getAll(keys);
-  if (got[keys[0]] && got[keys[1]]) return { v: got[keys[0]], d: got[keys[1]] };
+  var hit = cachedDay_(cache, keys);
+  if (hit) return hit;
 
   // Rebuild under the lock so a slow read can't overwrite a newer save in the cache.
   var lock = LockService.getScriptLock();
   var locked = lock.tryLock(10000);
   try {
-    got = cache.getAll(keys);
-    if (got[keys[0]] && got[keys[1]]) return { v: got[keys[0]], d: got[keys[1]] };
+    hit = cachedDay_(cache, keys);
+    if (hit) return hit;
     var state = { v: newVersion_(), d: JSON.stringify(readDay_(date)) };
-    if (locked) cache.putAll(pair_(keys, state), DAY_CACHE_SECONDS);
+    if (locked) putDay_(cache, keys, state);
     return state;
   } finally {
     if (locked) lock.releaseLock();
   }
+}
+
+/** The cached copy of a day as {v, d} (d is the JSON), or null if there isn't a whole one. */
+function cachedDay_(cache, keys) {
+  var got = cache.getAll(keys);
+  if (!got[keys[0]] || !got[keys[1]]) return null;
+  try {
+    return { v: got[keys[0]], d: unpackDay_(got[keys[1]]) };
+  } catch (e) {
+    return null;
+  }
+}
+
+/**
+ * Caches a day ({v, d}) for every open copy of the app. The cache holds at most 100 KB a value, and a whole day is
+ * every student in every section: about 90 KB of text with 900 students, so it's stored gzipped (about a sixth of
+ * that). If it still doesn't fit, nothing is cached and each poll reads the sheet instead: slower, but it works.
+ * True if it was cached.
+ */
+function putDay_(cache, keys, state) {
+  try {
+    var o = {};
+    o[keys[0]] = state.v;
+    o[keys[1]] = packDay_(state.d);
+    cache.putAll(o, DAY_CACHE_SECONDS);
+    return true;
+  } catch (e) {
+    try { cache.removeAll(keys); } catch (e2) {}
+    return false;
+  }
+}
+
+function packDay_(json) {
+  return Utilities.base64Encode(Utilities.gzip(Utilities.newBlob(json, 'application/json')).getBytes());
+}
+
+function unpackDay_(packed) {
+  return Utilities.ungzip(Utilities.newBlob(Utilities.base64Decode(packed), 'application/x-gzip'))
+    .getDataAsString('UTF-8');
 }
 
 /** One class day as {m: marks, f: flags}, the way getDay describes them. */
@@ -1541,31 +1631,76 @@ function checkStudent_(student) {
 }
 
 /**
- * The day-tab row for a student: {row, table, group, values}. A student who isn't on the tab yet
- * (a walk-in a TA added, e.g. someone who switched sections) gets a new row at the bottom.
+ * The day-tab row for a student: {sheet, row, table, group, values, day}. The tab is read once per request (b.days),
+ * and values is that read's row, kept up to date by writeCells_, so a request's later changes see its earlier ones.
+ * A student who isn't on the tab yet (a walk-in a TA added, e.g. someone who switched sections) gets a new row at
+ * the bottom.
  */
-function findRow_(sheet, section, student, p) {
-  var last = sheet.getLastRow();
-  var rows = last > 1 ? sheet.getRange(2, 1, last - 1, DAY_HEADER.length).getValues() : [];
-  for (var i = 0; i < rows.length; i++) {
-    if (normSection_(rows[i][0]) === section && String(rows[i][3]).trim() === student) {
-      return { row: i + 2, table: tableValue_(rows[i][1]), group: String(rows[i][2]).trim(), values: rows[i] };
-    }
+function dayRow_(b, date, section, student, p) {
+  var day = b.days[date];
+  if (!day) {
+    var sheet = dayTab_(b.ss, date);
+    var last = sheet.getLastRow();
+    var rows = last > 1 ? sheet.getRange(2, 1, last - 1, DAY_HEADER.length).getValues() : [];
+    var index = {};
+    rows.forEach(function (r, i) {
+      var k = normSection_(r[0]) + '|' + String(r[3]).trim();
+      if (!(k in index)) index[k] = i;
+    });
+    day = b.days[date] = { sheet: sheet, rows: rows, index: index, columnsChecked: false };
   }
-  var table = tableValue_(p.table);
-  var group = String(p.group || '').trim().slice(0, 2).toUpperCase();
-  keepTablesText_(sheet, last + 1, 2, [table]);
-  sheet.getRange(last + 1, 1, 1, 4).setValues([[section, table, group, safeText_(student)]]);
-  return { row: last + 1, table: table, group: group,
-           values: [section, table, group, student].concat(DAY_HEADER.slice(4).map(function () { return ''; })) };
+  var key = section + '|' + student;
+  var i = day.index[key];
+  if (i === undefined) {
+    var table = tableValue_(p.table);
+    var group = String(p.group || '').trim().slice(0, 2).toUpperCase();
+    var row = day.rows.length + 2;
+    keepTablesText_(day.sheet, row, 2, [table]);
+    day.sheet.getRange(row, 1, 1, 4).setValues([[section, table, group, safeText_(student)]]);
+    i = day.index[key] = day.rows.length;
+    day.rows.push([section, table, group, student].concat(DAY_HEADER.slice(4).map(function () { return ''; })));
+  }
+  var values = day.rows[i];
+  return { sheet: day.sheet, row: i + 2, table: tableValue_(values[1]), group: String(values[2]).trim(),
+           values: values, day: day };
 }
 
-function logChange_(ss, when, date, section, student, before, after, who) {
-  var sheet = logTab_(ss);
-  var row = sheet.getLastRow() + 1;
-  sheet.getRange(row, 2).setNumberFormat('@');    // keep "Fri 9/11" as text, not a date
-  sheet.getRange(row, 1, 1, LOG_HEADER.length).setValues([[when, tabName_(date), section, safeText_(student),
-    safeText_(before), safeText_(after), safeText_(who)]]);
+/** Writes cells into a student's row, starting at column col (1 = A), and into the request's copy of that row. */
+function writeCells_(at, col, cells) {
+  at.sheet.getRange(at.row, col, 1, cells.length).setValues([cells]);
+  for (var i = 0; i < cells.length; i++) at.values[col - 1 + i] = cells[i];
+}
+
+/** A change for the cached day, made once the request's changes are all written (see updateDayCache_). */
+function cacheChange_(b, date, part, key, entry) {
+  (b.cache[date] = b.cache[date] || []).push([part, key, entry]);
+}
+
+/**
+ * The end of a request: its Change log rows and Not saved rows in one write each, one flush, then the cached day.
+ * Log rows are [when, date, section, student, before, after, who]; Not saved rows are [when, date, section, student,
+ * kept, kept by, not saved, from].
+ */
+function finishChanges_(b) {
+  if (b.log.length) {
+    appendRows_(logTab_(b.ss), b.log.map(function (r) {
+      return [r[0], tabName_(r[1]), r[2], safeText_(r[3]), safeText_(r[4]), safeText_(r[5]), safeText_(r[6])];
+    }));
+  }
+  if (b.conflicts.length) {
+    appendRows_(conflictTab_(b.ss), b.conflicts.map(function (r) {
+      return [r[0], tabName_(r[1]), r[2], safeText_(r[3]), safeText_(r[4]), safeText_(r[5]), safeText_(r[6]),
+              safeText_(r[7])];
+    }));
+  }
+  SpreadsheetApp.flush();
+  Object.keys(b.cache).forEach(function (date) { updateDayCache_(date, b.cache[date]); });
+}
+
+function appendRows_(sheet, rows) {
+  var at = sheet.getLastRow() + 1;
+  sheet.getRange(at, 2, rows.length, 1).setNumberFormat('@');    // keep "Fri 9/11" as text, not a date
+  sheet.getRange(at, 1, rows.length, rows[0].length).setValues(rows);
 }
 
 /**
@@ -1587,23 +1722,20 @@ function sameMark_(a, b) {
     String(b === null || b === undefined ? '' : b).trim().toLowerCase();
 }
 
-/** A save that arrived after someone else's change and so wasn't written: kept on its own tab, for checking. */
-function logConflict_(ss, when, date, section, student, kept, keptBy, refused, from) {
+/** Saves that arrived after someone else's change and so weren't written: kept on their own tab, for checking. */
+function conflictTab_(ss) {
   var sheet = ss.getSheetByName(CONFLICT_TAB);
-  if (!sheet) {
-    sheet = ss.insertSheet(CONFLICT_TAB);
-    sheet.getRange(1, 1, 1, CONFLICT_HEADER.length).setValues([CONFLICT_HEADER])
-      .setFontWeight('bold').setBackground('#e8edf2');
-    sheet.setFrozenRows(1);
-    sheet.getRange('A:A').setNumberFormat('ddd m/d h:mm:ss am/pm');
-    sheet.getRange('B:B').setNumberFormat('@');
-    sheet.setColumnWidth(4, 200);
-    sheet.setColumnWidth(6, 200);
-    sheet.setColumnWidth(8, 200);
-  }
-  var row = sheet.getLastRow() + 1;
-  sheet.getRange(row, 1, 1, CONFLICT_HEADER.length).setValues([[when, tabName_(date), section, safeText_(student),
-    safeText_(kept), safeText_(keptBy), safeText_(refused), safeText_(from)]]);
+  if (sheet) return sheet;
+  sheet = ss.insertSheet(CONFLICT_TAB);
+  sheet.getRange(1, 1, 1, CONFLICT_HEADER.length).setValues([CONFLICT_HEADER])
+    .setFontWeight('bold').setBackground('#e8edf2');
+  sheet.setFrozenRows(1);
+  sheet.getRange('A:A').setNumberFormat('ddd m/d h:mm:ss am/pm');
+  sheet.getRange('B:B').setNumberFormat('@');
+  sheet.setColumnWidth(4, 200);
+  sheet.setColumnWidth(6, 200);
+  sheet.setColumnWidth(8, 200);
+  return sheet;
 }
 
 /** A TA's name from the TA access tab's Who column, for "Lee marked Absent first"; else the start of the email. */
@@ -1622,21 +1754,25 @@ function taName_(email) {
 
 /**
  * Keeps the cached day current so every open copy of the app sees a change on its next poll.
- * part is 'm' (marks) or 'f' (flags); a null entry removes the key.
+ * changes = [[part, key, entry], ...]: part is 'm' (marks) or 'f' (flags); a null entry removes the key.
+ * Call it with the lock held. Anything that goes wrong just drops the cached copy, so the next poll reads the sheet.
  */
-function updateDayCache_(date, part, key, entry) {
+function updateDayCache_(date, changes) {
   var cache = CacheService.getScriptCache();
   var keys = cacheKeys_(date);
-  var cached = cache.get(keys[1]);
-  if (cached) {
-    var day = JSON.parse(cached);
-    day[part] = day[part] || {};
-    if (entry) day[part][key] = entry;
-    else delete day[part][key];
-    cache.putAll(pair_(keys, { v: newVersion_(), d: JSON.stringify(day) }), DAY_CACHE_SECONDS);
-  } else {
-    cache.removeAll(keys);
+  var hit = cachedDay_(cache, keys);
+  if (hit) {
+    try {
+      var day = JSON.parse(hit.d);
+      changes.forEach(function (c) {
+        day[c[0]] = day[c[0]] || {};
+        if (c[2]) day[c[0]][c[1]] = c[2];
+        else delete day[c[0]][c[1]];
+      });
+      if (putDay_(cache, keys, { v: newVersion_(), d: JSON.stringify(day) })) return;
+    } catch (e) {}
   }
+  cache.removeAll(keys);
 }
 
 /** A day tab made with fewer columns (before Left early existed) gets the missing headings the first time it's needed. */
@@ -1880,14 +2016,8 @@ function escapeHtml_(s) {
     .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 
-function cacheKeys_(date) { return ['v:' + date, 'd:' + date]; }
-
-function pair_(keys, state) {
-  var o = {};
-  o[keys[0]] = state.v;
-  o[keys[1]] = state.d;
-  return o;
-}
+// A day's version and its gzipped data. (Before 12/21/2026 the data went uncompressed under 'v:' and 'd:'.)
+function cacheKeys_(date) { return ['dv:' + date, 'dz:' + date]; }
 
 function newVersion_() {
   return Date.now().toString(36) + Math.random().toString(36).slice(2, 6);

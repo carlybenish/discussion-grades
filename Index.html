@@ -508,6 +508,7 @@
   const NOTE_MAX = 300;
   const SLOW_SAVE_MS = 15000;   // a change still unsaved after this long gets the red banner
   const STUCK_SAVE_MS = 30000;  // a save with no answer at all after this long is sent again
+  const BATCH_MAX = 40;         // changes in one request (Code.gs's BATCH_MAX allows up to 100)
   const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
   const KINDS = ['att', 'late', 'left', 'flag'];
 
@@ -1326,7 +1327,7 @@
 
   // ------------------------------------------------------------ changes
 
-  const inflight = new Map();    // pending key -> token of the request now out for it
+  const inflight = new Map();    // pending key -> token of the request now out for it (one request carries many)
   const noteTimers = new WeakMap();
   let retryTimer = null;
 
@@ -1357,7 +1358,7 @@
     savePending();
     repaint(p.key);
     refreshCounts();
-    flush();
+    flushSoon();
   }
 
   /** A row's student as {key, section, student, table, group}. */
@@ -1490,70 +1491,106 @@
     repaint(key);
   }
 
+  let flushQueued = false;
+
+  /** Sends a moment later, so everything one tap changes (All here marks a whole group) goes in one request. */
+  function flushSoon() {
+    if (flushQueued) return;
+    flushQueued = true;
+    setTimeout(() => { flushQueued = false; flush(); }, 0);
+  }
+
+  /**
+   * Sends what's waiting, in one request (up to BATCH_MAX changes), and only one request at a time per device.
+   * At the start of class 16 people tap All here at once; one request per student queued them up behind the
+   * server's lock for minutes. Changes made while a request is out go together in the next one.
+   */
   function flush() {
-    for (const [pk, p] of Object.entries(S.pending)) {
-      if (inflight.size >= 4) break;
-      // One request per student and kind at a time, so saves can't land out of order.
-      if (p.state !== 'queued' || inflight.has(pk)) continue;
-      send(pk, p);
+    if (!inflight.size) {
+      const batch = [];
+      for (const [pk, p] of Object.entries(S.pending)) {
+        if (p.state !== 'queued') continue;
+        batch.push([pk, p]);
+        if (batch.length >= BATCH_MAX) break;
+      }
+      if (batch.length) send(batch);
     }
     updateStatus();
   }
 
   const BLANK_MARKS = () => ['', '', 0, '', '', false, 0, '', false, 0, ''];
 
-  function send(pk, p) {
-    const token = { p, sentAt: Date.now() };
-    inflight.set(pk, token);
-    p.state = 'saving';
-    p.sentAt = token.sentAt;
-    const base = { date: p.date, section: p.section, table: p.table, group: p.group, by: S.name, was: p.was };
-    let request;
-    if (p.kind === 'att') request = call('saveAttendance', Object.assign({ student: p.student, att: p.att }, base));
-    else if (p.kind === 'late') request = call('setLate', Object.assign({ student: p.student, late: p.on, minutes: p.minutes }, base));
-    else if (p.kind === 'left') request = call('setLeft', Object.assign({ student: p.student, left: p.on, minutes: p.minutes }, base));
-    else if (p.key.startsWith('g|')) request = call('setGroupFlag', Object.assign({ flag: p.flag, note: p.note }, base));
-    else request = call('setFlag', Object.assign({ student: p.student, flag: p.flag, note: p.note }, base));
-    request.then(res => {
-      S.retryDelay = 0;
-      // A refused save (res.conflict) answers with what the spreadsheet holds, so this shows the other TA's entry.
-      if (p.date === S.date) {
-        if (p.kind === 'flag') {
-          if (res.flag) {
-            const extra = p.key.startsWith('g|') && S.flags[p.key] ? [S.flags[p.key][6] || ''] : [];
-            S.flags[p.key] = [res.flag, res.note || '', res.by || '', res.t || 0, p.table, p.group].concat(extra);
-          } else delete S.flags[p.key];
-          S.savedAt[p.key] = { t: res.t || 0 };
-        } else {
-          const m = (S.marks[p.key] || BLANK_MARKS()).slice();
-          if (!S.marks[p.key]) { m[3] = p.table; m[4] = p.group; }
-          if (p.kind === 'att') { m[0] = res.att; m[1] = res.by; m[2] = res.t; }
-          else { const i = TIMED_AT[p.kind]; m[i] = res.on; m[i + 1] = res.t; m[i + 2] = res.minutes || ''; }
-          S.marks[p.key] = m;
-        }
-      }
-      if (res.conflict) {
-        S.conflicts[pk] = { kind: p.kind, date: p.date, by: res.byName || '', seen: false,
-          student: p.key.startsWith('g|') ? groupName(p.table, p.group) : p.student,
-          mine: p.kind === 'att' ? p.att : '', theirs: p.kind === 'att' ? res.att : '' };
-      }
-      if (S.pending[pk] === p) delete S.pending[pk];
-    }).catch(err => {
-      // Ignore a failure from a request the watchdog already gave up on and resent.
-      if (S.pending[pk] === p && inflight.get(pk) === token) {
-        p.state = 'error';
-        p.error = errText(err);
-      }
-      scheduleRetry();
+  /** One change as Code.gs's saveChanges takes it. */
+  function change(p) {
+    const c = { kind: p.kind, date: p.date, section: p.section, table: p.table, group: p.group, by: S.name, was: p.was };
+    if (p.kind === 'att') return Object.assign(c, { student: p.student, att: p.att });
+    if (p.kind === 'late') return Object.assign(c, { student: p.student, late: p.on, minutes: p.minutes });
+    if (p.kind === 'left') return Object.assign(c, { student: p.student, left: p.on, minutes: p.minutes });
+    if (p.key.startsWith('g|')) return Object.assign(c, { kind: 'gflag', flag: p.flag, note: p.note });
+    return Object.assign(c, { student: p.student, flag: p.flag, note: p.note });
+  }
+
+  function send(batch) {
+    const token = { sentAt: Date.now(), items: new Map(batch) };
+    for (const [pk, p] of batch) {
+      inflight.set(pk, token);
+      p.state = 'saving';
+      p.sentAt = token.sentAt;
+    }
+    call('saveChanges', batch.map(([, p]) => change(p))).then(results => {
+      batch.forEach(([pk, p], i) => {
+        const res = Array.isArray(results) ? results[i] : null;
+        if (res && !res.error) saved(pk, p, res);
+        else failed(pk, p, token, res && res.error ? res.error : 'no answer for this change');
+      });
+      if (batch.some(([, p]) => p.state !== 'error')) S.retryDelay = 0;
+    }, err => {
+      const text = errText(err);
+      for (const [pk, p] of batch) failed(pk, p, token, text);
     }).finally(() => {
-      if (inflight.get(pk) === token) inflight.delete(pk);
-      savePending();
-      if (p.date === S.date) {
-        repaint(p.key);
-        refreshCounts();
+      for (const [pk, p] of batch) {
+        if (inflight.get(pk) === token) inflight.delete(pk);
+        if (p.date === S.date) repaint(p.key);
       }
+      savePending();
+      refreshCounts();
+      if (batch.some(([pk, p]) => S.pending[pk] === p && p.state === 'error')) scheduleRetry();
       flush();
     });
+  }
+
+  /** A change the server answered: saved, or turned away because another TA got there first (res.conflict). */
+  function saved(pk, p, res) {
+    // A refused save (res.conflict) answers with what the spreadsheet holds, so this shows the other TA's entry.
+    if (p.date === S.date) {
+      if (p.kind === 'flag') {
+        if (res.flag) {
+          const extra = p.key.startsWith('g|') && S.flags[p.key] ? [S.flags[p.key][6] || ''] : [];
+          S.flags[p.key] = [res.flag, res.note || '', res.by || '', res.t || 0, p.table, p.group].concat(extra);
+        } else delete S.flags[p.key];
+        S.savedAt[p.key] = { t: res.t || 0 };
+      } else {
+        const m = (S.marks[p.key] || BLANK_MARKS()).slice();
+        if (!S.marks[p.key]) { m[3] = p.table; m[4] = p.group; }
+        if (p.kind === 'att') { m[0] = res.att; m[1] = res.by; m[2] = res.t; }
+        else { const i = TIMED_AT[p.kind]; m[i] = res.on; m[i + 1] = res.t; m[i + 2] = res.minutes || ''; }
+        S.marks[p.key] = m;
+      }
+    }
+    if (res.conflict) {
+      S.conflicts[pk] = { kind: p.kind, date: p.date, by: res.byName || '', seen: false,
+        student: p.key.startsWith('g|') ? groupName(p.table, p.group) : p.student,
+        mine: p.kind === 'att' ? p.att : '', theirs: p.kind === 'att' ? res.att : '' };
+    }
+    if (S.pending[pk] === p) delete S.pending[pk];
+  }
+
+  function failed(pk, p, token, text) {
+    // Ignore a failure from a request the watchdog already gave up on and resent.
+    if (S.pending[pk] === p && inflight.get(pk) === token) {
+      p.state = 'error';
+      p.error = text;
+    }
   }
 
   function scheduleRetry() {
@@ -1577,7 +1614,7 @@
     for (const [pk, token] of [...inflight]) {
       if (now - token.sentAt < STUCK_SAVE_MS) continue;
       inflight.delete(pk);
-      const p = token.p;
+      const p = token.items.get(pk);
       if (S.pending[pk] === p) {
         p.state = 'error';
         p.error = 'no answer from Google';
