@@ -52,6 +52,8 @@ var CONFLICT_HEADER = ['When', 'Class day', 'Section', 'Student', 'Kept', 'Kept 
                        'Not saved (from)'];
 var BATCH_MAX = 100;          // changes in one saveChanges request (the app sends at most 40)
 var DAY_CACHE_SECONDS = 20;    // edits made directly in the sheet reach the app within this long
+var ROWS_CACHE_SECONDS = 21600; // where each student's row is on a day tab (checked on every use; 6 h is the most)
+var PART_READ_MAX = 300;        // a save reads just its students' rows when they're within this many rows of each other
 var ROSTER_CACHE_SECONDS = 60;
 var ACCESS_CACHE_SECONDS = 60; // a change to the TA access tab takes effect within this long
 var DENY_QUIET_SECONDS = 600;  // one person's blocked tries are logged at most this often
@@ -309,19 +311,51 @@ function withKind_(p, kind) {
   return o;
 }
 
+/** {date: {"DIS301|Name": true}}: the day-tab rows a list of changes writes (Here/Absent, Late, Left early). */
+function touchedRows_(list) {
+  var out = {};
+  (Array.isArray(list) ? list : []).forEach(function (p) {
+    if (!p || (p.kind !== 'att' && p.kind !== 'late' && p.kind !== 'left')) return;
+    try {
+      checkDate_(p.date);
+      var key = checkSection_(p.section) + '|' + checkStudent_(p.student);
+      (out[p.date] = out[p.date] || {})[key] = true;
+    } catch (e) {}                           // applyChange_ reports it
+  });
+  return out;
+}
+
 /**
  * Applies changes, holding the lock the whole time. A single call (one of the old one-change functions) throws when
  * its change can't be saved, as it always has; saveChanges answers {error} for that change and saves the rest.
+ *
+ * Everyone else waits while a request holds the lock, so it does as few trips to the spreadsheet as it can. Timed on
+ * Google (12/21/2026, a 922-student day): finding a tab takes about 0.1 s, reading a whole day tab 0.3 s, and
+ * writing 0.2 s, and a read made after a write first sends that write on a trip of its own. So a request finds its
+ * tabs before it takes the lock, makes its reads first (only its own students' rows, when it can), and sends all its
+ * writes in one trip at the end. Finding a tab reads no cells, so nothing found before the lock can be out of date.
  */
 function runChanges_(list, single) {
   var who = currentEmail_();
+  var ss = SpreadsheetApp.getActive();
+  var touched = touchedRows_(list);
+  var tabs = {};
+  Object.keys(touched).forEach(function (date) { tabs[date] = ss.getSheetByName(tabName_(date)); });
+  var logSheet = ss.getSheetByName(LOG_TAB);
   var lock = LockService.getScriptLock();
   lock.waitLock(20000);
   try {
     // The open request: the tabs it has read, and what it still has to write once its changes are done.
-    var b = { ss: SpreadsheetApp.getActive(), who: who, days: {}, log: [], conflicts: [], cache: {} };
+    var b = { ss: ss, who: who, tabs: tabs, days: {}, log: [], logSheet: logSheet, logAt: 0, conflicts: [], cache: {} };
     var out = [];
     try {
+      // The reads: each day tab's rows for this request, then where the Change log's next row is.
+      Object.keys(touched).forEach(function (date) {
+        try {
+          loadDay_(b, date, Object.keys(touched[date]));
+        } catch (e) {}                       // its changes run into it again, and report it
+      });
+      if (logSheet) b.logAt = logSheet.getLastRow() + 1;
       list.forEach(function (p) {
         if (single) {
           out.push(applyChange_(b, p));
@@ -1497,7 +1531,14 @@ function dayTab_(ss, date) {
     roster[s].forEach(function (r) { rows.push([s, r[1], r[2], safeText_(r[0])].concat(blank)); });
   });
 
-  sheet = ss.insertSheet(name, 0);
+  try {
+    sheet = ss.insertSheet(name, 0);
+  } catch (e) {
+    // Another request made the tab after this one looked for it (runChanges_ looks before taking the lock).
+    sheet = SpreadsheetApp.openById(ss.getId()).getSheetByName(name);
+    if (sheet) return sheet;
+    throw e;
+  }
   sheet.getRange(1, 1, 1, DAY_HEADER.length).setValues([DAY_HEADER])
     .setFontWeight('bold').setBackground('#e8edf2');
   keepTablesText_(sheet, 2, 2, rows.map(function (r) { return r[1]; }));
@@ -1631,37 +1672,91 @@ function checkStudent_(student) {
 }
 
 /**
- * The day-tab row for a student: {sheet, row, table, group, values, day}. The tab is read once per request (b.days),
- * and values is that read's row, kept up to date by writeCells_, so a request's later changes see its earlier ones.
- * A student who isn't on the tab yet (a walk-in a TA added, e.g. someone who switched sections) gets a new row at
- * the bottom.
+ * A day tab, read for this request: b.days[date] = {sheet, rows, first, index, partial, columnsChecked}, where
+ * rows[i] is the tab's row first + i, and index maps "DIS301|Name" to i.
+ *
+ * A request usually touches a few students in one section. When the cached row numbers (rowNumbers_) cover every
+ * student in keys, and those rows still hold those students, only the rows from the first of them to the last are
+ * read. Otherwise (the first save after a while, a walk-in, a tab someone sorted or edited) the whole tab is read,
+ * and its row numbers are cached for the requests after it. The name check is what makes the cached numbers safe:
+ * a row that moved never gets someone else's mark.
+ */
+function loadDay_(b, date, keys) {
+  if (b.days[date]) return b.days[date];
+  var sheet = b.tabs && b.tabs[date] || dayTab_(b.ss, date);
+  var cache = CacheService.getScriptCache();
+  var known = keys.length ? rowNumbers_(cache, date) : null;
+  if (known) {
+    var at = keys.map(function (k) { return known[k] || 0; });
+    var lo = Math.min.apply(null, at), hi = Math.max.apply(null, at);
+    if (lo >= 2 && hi - lo < PART_READ_MAX) {
+      var part = null, found = {};
+      try {
+        part = sheet.getRange(lo, 1, hi - lo + 1, DAY_HEADER.length).getValues();
+      } catch (e) {}                         // rows deleted since: past the end of the tab
+      var same = part && keys.every(function (k, j) {
+        var r = part[at[j] - lo];
+        found[k] = at[j] - lo;
+        return !!r && normSection_(r[0]) + '|' + String(r[3]).trim() === k;
+      });
+      if (same) {
+        return (b.days[date] = { sheet: sheet, rows: part, first: lo, index: found, partial: true, columnsChecked: true });
+      }
+    }
+  }
+  var last = sheet.getLastRow();
+  var rows = last >= 1 ? sheet.getRange(1, 1, last, DAY_HEADER.length).getValues() : [];
+  var header = rows.shift() || [];
+  var index = {}, numbers = {};
+  rows.forEach(function (r, i) {
+    var k = normSection_(r[0]) + '|' + String(r[3]).trim();
+    if (k in index) return;
+    index[k] = i;
+    if (k.indexOf('null|') !== 0) numbers[k] = i + 2;
+  });
+  if (!String(header[DAY_HEADER.length - 1] || '').trim()) ensureColumns_(sheet, header);
+  try {
+    cache.put(rowsKey_(date), packDay_(JSON.stringify(numbers)), ROWS_CACHE_SECONDS);
+  } catch (e) {}                             // too big to cache: every request reads the whole tab, as before
+  return (b.days[date] = { sheet: sheet, rows: rows, first: 2, index: index, partial: false, columnsChecked: true });
+}
+
+/** The cached {"DIS301|Name": row number} for a day tab, or null. */
+function rowNumbers_(cache, date) {
+  try {
+    var hit = cache.get(rowsKey_(date));
+    return hit ? JSON.parse(unpackDay_(hit)) : null;
+  } catch (e) {
+    return null;
+  }
+}
+
+/**
+ * The day-tab row for a student: {sheet, row, table, group, values, day}. values is the request's copy of that row
+ * (loadDay_), kept up to date by writeCells_, so a request's later changes see its earlier ones. A student who isn't
+ * on the tab yet (a walk-in a TA added, e.g. someone who switched sections) gets a new row at the bottom.
  */
 function dayRow_(b, date, section, student, p) {
-  var day = b.days[date];
-  if (!day) {
-    var sheet = dayTab_(b.ss, date);
-    var last = sheet.getLastRow();
-    var rows = last > 1 ? sheet.getRange(2, 1, last - 1, DAY_HEADER.length).getValues() : [];
-    var index = {};
-    rows.forEach(function (r, i) {
-      var k = normSection_(r[0]) + '|' + String(r[3]).trim();
-      if (!(k in index)) index[k] = i;
-    });
-    day = b.days[date] = { sheet: sheet, rows: rows, index: index, columnsChecked: false };
-  }
   var key = section + '|' + student;
+  var day = b.days[date] || loadDay_(b, date, [key]);
   var i = day.index[key];
+  if (i === undefined && day.partial) {
+    // Not among the rows read: read the whole tab. (Doesn't happen: a request's students are all read up front.)
+    delete b.days[date];
+    day = loadDay_(b, date, []);
+    i = day.index[key];
+  }
   if (i === undefined) {
     var table = tableValue_(p.table);
     var group = String(p.group || '').trim().slice(0, 2).toUpperCase();
-    var row = day.rows.length + 2;
+    var row = day.first + day.rows.length;
     keepTablesText_(day.sheet, row, 2, [table]);
     day.sheet.getRange(row, 1, 1, 4).setValues([[section, table, group, safeText_(student)]]);
     i = day.index[key] = day.rows.length;
     day.rows.push([section, table, group, student].concat(DAY_HEADER.slice(4).map(function () { return ''; })));
   }
   var values = day.rows[i];
-  return { sheet: day.sheet, row: i + 2, table: tableValue_(values[1]), group: String(values[2]).trim(),
+  return { sheet: day.sheet, row: day.first + i, table: tableValue_(values[1]), group: String(values[2]).trim(),
            values: values, day: day };
 }
 
@@ -1683,9 +1778,9 @@ function cacheChange_(b, date, part, key, entry) {
  */
 function finishChanges_(b) {
   if (b.log.length) {
-    appendRows_(logTab_(b.ss), b.log.map(function (r) {
+    appendRows_(b.logSheet || logTab_(b.ss), b.log.map(function (r) {
       return [r[0], tabName_(r[1]), r[2], safeText_(r[3]), safeText_(r[4]), safeText_(r[5]), safeText_(r[6])];
-    }));
+    }), b.logAt);
   }
   if (b.conflicts.length) {
     appendRows_(conflictTab_(b.ss), b.conflicts.map(function (r) {
@@ -1697,8 +1792,9 @@ function finishChanges_(b) {
   Object.keys(b.cache).forEach(function (date) { updateDayCache_(date, b.cache[date]); });
 }
 
-function appendRows_(sheet, rows) {
-  var at = sheet.getLastRow() + 1;
+/** Writes rows below the last one; at is that row number when it was read before this request's writes. */
+function appendRows_(sheet, rows, at) {
+  at = at || sheet.getLastRow() + 1;
   sheet.getRange(at, 2, rows.length, 1).setNumberFormat('@');    // keep "Fri 9/11" as text, not a date
   sheet.getRange(at, 1, rows.length, rows[0].length).setValues(rows);
 }
@@ -1776,8 +1872,9 @@ function updateDayCache_(date, changes) {
 }
 
 /** A day tab made with fewer columns (before Left early existed) gets the missing headings the first time it's needed. */
-function ensureColumns_(sheet) {
-  var have = sheet.getRange(1, 1, 1, DAY_HEADER.length).getValues()[0];
+function ensureColumns_(sheet, have) {
+  have = have || sheet.getRange(1, 1, 1, DAY_HEADER.length).getValues()[0];
+  while (have.length < DAY_HEADER.length) have.push('');
   if (String(have[DAY_HEADER.length - 1]).trim()) return;
   sheet.getRange(1, 1, 1, DAY_HEADER.length).setValues([have.map(function (h, i) {
     return String(h).trim() || DAY_HEADER[i];
@@ -2018,6 +2115,9 @@ function escapeHtml_(s) {
 
 // A day's version and its gzipped data. (Before 12/21/2026 the data went uncompressed under 'v:' and 'd:'.)
 function cacheKeys_(date) { return ['dv:' + date, 'dz:' + date]; }
+
+/** Where the row numbers of a day tab's students are cached (loadDay_). */
+function rowsKey_(date) { return 'dr:' + date; }
 
 function newVersion_() {
   return Date.now().toString(36) + Math.random().toString(36).slice(2, 6);

@@ -52,6 +52,11 @@ Your settings used to be at the top of Code.gs. Move them before you paste the n
   request (a group's **All here** is one request, not one per student), and the spreadsheet takes each request in one
   turn. Before, with 15 or more people marking at the start of class, saves queued up and phones showed the red
   "not saved yet" banner for a minute or two. Nothing was ever lost: unsaved marks stay on the phone and retry.
+- **Saves take less than half as long.** A save now reads only its own students' rows of the day's tab, not the
+  whole tab, and checks each row by name first, so a tab someone sorted or edited by hand still gets every mark on the
+  right student. It also writes to the spreadsheet in one trip instead of two or three. Timed on Google with 922
+  students, a save holds up everyone else for about 0.4 s instead of 1 s, which is what keeps the start-of-class queue
+  from building up.
 - **Courses over about 1,000 students.** The app keeps a shared copy of each class day for every open phone, and
   Google caps that copy at 100 KB. Past about 1,000 students in one day, a full day went over the cap and the app
   couldn't open that day ("Loading…" with every button grayed out). The copy is now stored compressed, with room for
