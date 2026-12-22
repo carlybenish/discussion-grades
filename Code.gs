@@ -2096,9 +2096,10 @@ function denyPage_(email) {
     '<h1>This app is for ' + escapeHtml_(COURSE.name) + ' TAs</h1>' +
     '<p>' + who + '</p>' +
     '<ul>' +
-    '<li><b>Wrong account?</b> Open this link again in a private window and sign in as NetID@wisc.edu, ' +
-    'or switch accounts from the Google account picker.</li>' +
-    '<li><b>Already on your UW account?</b> Ask the instructor to add you to the ' +
+    '<li><b>Not your NetID account?</b> In this same browser, go to <b>google.com</b>, tap your picture, tap ' +
+    '<b>Add another account</b> and sign in as NetID@wisc.edu. Then open this link again. If you still see this page, ' +
+    'tap <b>Sign out of all accounts</b> there and sign in with only your NetID.</li>' +
+    '<li><b>Already on your NetID account?</b> Ask the instructor to add you to the ' +
     '<b>TA access</b> tab of the attendance spreadsheet. It takes about ten seconds.</li>' +
     '</ul>' +
     '<p class="q">No student information is on this page.</p>' +

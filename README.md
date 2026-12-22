@@ -61,6 +61,10 @@ Your settings used to be at the top of Code.gs. Move them before you paste the n
   Google caps that copy at 100 KB. Past about 1,000 students in one day, a full day went over the cap and the app
   couldn't open that day ("Loading…" with every button grayed out). The copy is now stored compressed, with room for
   several times that. Update Code.gs and Index.html as above.
+- **Better directions for a TA who can't get in.** The "This app is for … TAs" page used to suggest a private window.
+  Closing one throws away marks that haven't saved yet, so the page now says to add the NetID account in the same
+  browser. The setup guide's troubleshooting table also covers "Sorry, unable to open the file at this time", which a
+  phone can show when no UW account is signed in.
 
 **December 18, 2026**
 
